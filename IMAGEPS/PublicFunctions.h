@@ -58,6 +58,7 @@ public:
 	static void restartApplication();
 
 	static bool validateDogLicense();
+	static bool validateSoftwareLicense();
 
 	static QStringList parseCsvLine(const QString &line);
 	static QString escapeCsvField(const QString &field);

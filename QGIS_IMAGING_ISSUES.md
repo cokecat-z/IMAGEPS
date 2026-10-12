@@ -489,6 +489,115 @@ for (int i = 0; i < SmartMosaicFilePath.size(); ++i)
 
 ---
 
+### 问题9：`filterImageFiles` 函数在多景混合加载时RPC过滤失效
+
+**描述**：
+- 当一个文件夹中有多景影像，有的有RPC/RPB对应文件，有的没有
+- 当 `title` 不为空时，没有对应RPC文件的影像不应该被加入文件列表
+- **Bug现象**：加载多景混合影像时，无论有无RPC文件，全部被加载进去
+- **例外**：单独加载无RPC的影像时，过滤正常（返回空列表）
+
+**根本原因**：
+
+函数执行流程有两个阶段：
+1. **Phase 1（粗过滤）**：检查整个列表中是否 **至少有一个** 文件有RPC → 有则继续，无则返回空
+2. **Phase 2（逐文件处理）**：按目录分组处理
+   - **Step 2.1**：找出带RPC的 `.til` 文件
+   - **Step 2.2**：若有有效 `.til` 文件 → 只添加与之同名的图像（RPC过滤正确）
+   - **Step 2.3（else分支）**：若无有效 `.til` 文件 → **添加所有支持的图像文件（不做RPC过滤！）**
+
+关键漏洞在 **Step 2.3**：当输入列表中只有 `.tif`/`.img` 等图像文件（不含 `.til` 文件）时：
+- Step 2.1 找不到 `.til` 文件 → `validTilFiles` 为空
+- 落入 `else` 分支 → 所有图像文件直接添加，不做RPC检查
+
+```mermaid
+flowchart TD
+    A[输入: imageA.tif有RPC\nimageB.tif无RPC] --> B[Phase 1: 至少一个有RPC?]
+    B -->|imageA有RPC→通过| C[Phase 2: 按目录分组]
+    C --> D[Step 2.1: 找.til文件]
+    D -->|无.til文件| E[validTilFiles为空]
+    E --> F[Step 2.3: else分支\n添加全部图像 ❌]
+    F --> G[imageA ✅ + imageB ❌本该过滤掉]
+```
+
+**解决方案**：
+
+**重构思路**：消除Phase 1与Step 2.3之间的代码冗余。
+
+原先Phase 1只检查"有没有至少一个"（找到就break），Step 2.3又得重新遍历文件系统查RPC，同一件事做了两遍。
+
+重构后：
+1. **Phase 1** 改为**完整扫描**所有文件的RPC状态，缓存到 `QSet<QString> filesWithRpc`
+2. **Phase 2 Step 2.3** 直接查缓存（O(1)），不再访问文件系统
+
+```mermaid
+flowchart TD
+    subgraph 重构前
+        A1[Phase 1: 遍历查RPC\n找到一个就break] --> A2[Phase 2 Step 2.3:\n又遍历文件系统查RPC\n重复❗]
+    end
+    
+    subgraph 重构后
+        B1[Phase 1: 完整扫描所有文件\n缓存到 filesWithRpc] --> B2[Phase 2 Step 2.3:\n查缓存 O1\n不访问文件系统 ✅]
+    end
+```
+
+**代码变化**：
+
+```cpp
+// --- 重构前 Phase 1 ---
+bool hasAtLeastOneRpc = false;  // 只关心"有没有"
+// ...检查RPC...
+if (hasRpc) {
+    hasAtLeastOneRpc = true;
+    break;  // 找到一个就停，信息不完整
+}
+
+// --- 重构后 Phase 1 ---
+QSet<QString> filesWithRpc;  // 缓存所有有RPC的文件路径
+// ...检查RPC...
+if (hasRpc) {
+    filesWithRpc.insert(filePath);  // 完整收集
+}
+
+// --- 重构前 Step 2.3 ---
+if (isSupportedImage) {
+    // 重新访问文件系统查RPC ❌
+    bool hasRpc = false;
+    for (const QString& rpcExt : m_rpcFileExtensions) { ... }
+    if (!hasRpc) continue;
+    finalImagePaths.append(fileInfo.absoluteFilePath());
+}
+
+// --- 重构后 Step 2.3 ---
+if (isSupportedImage) {
+    // 直接查缓存 O(1) ✅
+    if (!title.isEmpty() && !filesWithRpc.contains(fileInfo.absoluteFilePath())) {
+        continue;
+    }
+    finalImagePaths.append(fileInfo.absoluteFilePath());
+}
+```
+
+**修改文件**：
+- `IMAGEPS.cpp`：`filterImageFiles()` 函数
+  - Phase 1（原第13876-13905行）：用 `QSet<QString> filesWithRpc` 替换 `bool hasAtLeastOneRpc`
+  - Step 2.3（原第14024-14037行）：用 `filesWithRpc.contains()` 替换文件系统遍历
+
+**测试场景**：
+
+| 场景 | 输入 | title | 预期结果 |
+|------|------|-------|----------|
+| 混合加载 | imageA.tif(有RPC) + imageB.tif(无RPC) | "卫星影像数据" | 仅添加imageA |
+| 单独无RPC | imageB.tif(无RPC) | "卫星影像数据" | 返回空（Phase 1过滤） |
+| 单独有RPC | imageA.tif(有RPC) | "卫星影像数据" | 添加imageA |
+| 全部有RPC | imageA.tif(有RPC) + imageC.tif(有RPC) | "卫星影像数据" | 全部添加 |
+| title为空 | imageA.tif + imageB.tif | 空 | 全部添加（不进行RPC过滤） |
+| 有.til文件场景 | imageA.tif + imageA.til(有RPC) + imageB.tif | "卫星影像数据" | 仅添加imageA（走Step 2.2） |
+
+**状态**：已修复
+
+---
+
 ## 功能需求
 
 ### 需求1：实现 ArcMap 风格的百分比截断拉伸
@@ -587,10 +696,150 @@ if (noDataValue != std::numeric_limits<double>::max()) {
 **`configureRasterRenderer()`** - 配置栅格渲染器：
 1. 根据波段数量选择渲染器类型
 2. 设置正确的波段顺序（红=3、绿=2、蓝=1）
-3. 应用百分比截断拉伸（0.25%）
-4. 设置 NoData 值
 
 ---
+
+## 授权加密模块 - 功能设计与实现
+
+### 功能描述
+
+新增软件授权加密功能，保护软件不被未授权使用：
+- **机器码绑定**：将授权码绑定到特定电脑硬件信息，无法在其他电脑使用
+- **限时授权**：授权码包含有效期，过期后需要重新获取授权
+- **启动验证**：软件启动时自动检查授权状态，未授权/已过期则弹出激活窗口
+- **功能验证**：保留原有的硬件狗验证系统作为二级保护
+
+### 架构设计
+
+```mermaid
+flowchart TD
+    subgraph 授权文件存储
+        F1[license.lic<br/>Base64编码加密授权码]
+    end
+
+    subgraph 授权验证流程
+        A[软件启动] --> B[LicenseManager<br/>checkLicenseStatus]
+        B --> C{license.lic是否存在<br/>且内容有效}
+        C -->|是| D{当前日期<br/>&lt;= 过期日期}
+        D -->|是| E[授权通过 ✅]
+        D -->|否| F[已过期]
+        C -->|否| F
+        F --> G[弹出LicenseDialog]
+        G --> H[用户输入授权码]
+        H --> I[LicenseManager<br/>activateLicense]
+        I --> J{验证签名<br/>+<br/>机器码匹配<br/>+<br/>有效期}
+        J -->|成功| K[写入license.lic]
+        K --> E
+        J -->|失败| L[显示错误提示]
+        L --> H
+    end
+
+    subgraph 开发者工具
+        M[用户机器码] --> N[generateLicenseKey]
+        O[有效天数] --> N
+        N --> P[生成授权码]
+    end
+```
+
+### 授权码格式
+
+**明文结构**：`机器码前缀(12位):过期日期(yyyyMMdd):HMAC签名(20位)`
+
+**加密流程**：
+```mermaid
+flowchart LR
+    A[明文数据] --> B[XOR加密<br/>64字节密钥]
+    B --> C[字节置换<br/>每隔一位交换]
+    C --> D[Base64编码]
+    D --> E[最终授权码]
+```
+
+**验证流程**（逆向）：
+```mermaid
+flowchart LR
+    A[授权码] --> B[Base64解码]
+    B --> C[逆字节置换]
+    C --> D[XOR解密<br/>64字节密钥]
+    D --> E[解析明文]
+    E --> F[验证HMAC签名]
+    F --> G[验证机器码前缀]
+    G --> H[验证有效期]
+```
+
+### 新增文件
+
+| 文件 | 说明 | 关键类/函数 |
+|------|------|-------------|
+| `LicenseManager.h/cpp` | 授权管理核心 | `generateMachineCode()`, `activateLicense()`, `validateLicenseKey()`, `generateLicenseKey()` |
+| `LicenseDialog.h/cpp` | 授权激活对话框 | `LicenseDialog` 类（QDialog子类） |
+
+### 修改文件
+
+| 文件 | 修改内容 |
+|------|----------|
+| `main.cpp` | 启动时调用 `LicenseManager::checkLicenseStatus()`，未授权弹出 `LicenseDialog` |
+| `IMAGEPS.vcxproj` | 添加4个新文件到编译项 |
+
+### 核心算法
+
+**1. 机器码生成** (`generateMachineCode()`)：
+- 采集：MAC地址 + C盘卷序列号 + 计算机名 + 用户名
+- SHA-256 哈希 → 取16位十六进制 → 格式为 `XXXX-XXXX-XXXX-XXXX`
+
+**2. HMAC 签名** (`calculateHMAC()`)：
+- 使用三段式密钥组合：`IMAGEPS` + `@2026_Secure` + `Key!For_License`
+- SHA-256 哈希后作为 HMAC 密钥
+- 标准 HMAC 算法：`H(key XOR opad || H(key XOR ipad || message))`
+- 取前 20 位十六进制作为签名
+
+**3. XOR 加解密** (`encryptData()` / `decryptData()`)：
+- 使用 64 字节扩展密钥
+- 两轮操作：XOR 加密 + 字节置换
+- 解密时逆向操作
+
+### 密钥管理
+
+```cpp
+// 三段式密钥（运行时组合，增加逆向难度）
+#define SECRET_KEY_PART1 "IMAGEPS"
+#define SECRET_KEY_PART2 "@2026_Secure"
+#define SECRET_KEY_PART3 "Key!For_License"
+
+// XOR 密钥
+#define XOR_KEY_PART1 "ImagePS"
+#define XOR_KEY_PART2 "XorEncr"
+#define XOR_KEY_PART3 "yptKey#"
+```
+
+### 授权码生成示例（开发者使用）
+
+```cpp
+// 在单独的控制台程序中调用：
+QString machineCode = "A1B2-C3D4-E5F6-A7B8";
+QString licenseKey = LicenseManager::generateLicenseKey(machineCode, 365);
+// 生成的授权码可提供给用户激活
+```
+
+### 测试场景
+
+| 场景 | 操作 | 预期结果 |
+|------|------|----------|
+| 首次启动（无授权文件） | 启动软件 | 弹出授权激活对话框 |
+| 输入错误授权码 | 输入无效字符串 | 显示"授权码无效"错误提示 |
+| 输入其他机器码的授权码 | 输入非本机的授权码 | 显示"机器码不匹配"错误提示 |
+| 输入已过期的授权码 | 输入过期授权码 | 显示过期错误 |
+| 输入正确的授权码 | 输入有效授权码 | 激活成功，自动进入软件主界面 |
+| 再次启动（已授权） | 启动软件 | 直接进入主界面，跳过激活对话框 |
+| 授权过期后启动 | 启动软件 | 弹出授权对话框，要求重新激活 |
+| 删除授权文件 | 删除 license.lic | 弹出授权对话框，要求激活 |
+
+### 安全考虑
+
+1. **密钥分段存储**：密钥拆分为3段，在内存中组合，增加静态分析难度
+2. **双重加密**：XOR + 字节置换 + Base64 三层处理
+3. **HMAC 防篡改**：使用 HMAC-SHA256 确保授权码内容不可伪造
+4. **硬件绑定**：授权码与机器码绑定，防止授权码被复制到其他电脑使用
+5. **保留硬件狗**：原有的硬件狗验证系统作为二级保护，未受影响
 
 ## 注意事项
 
@@ -651,6 +900,8 @@ if (noDataValue != std::numeric_limits<double>::max()) {
 | 2026-05-27 | **添加矢量图层颜色区分功能**：1) 在 QgsMapCanvasWidget 中添加`m_vectorLayerColorIndex`成员变量；2) 修改`configureVectorRenderer()`使用8种预定义颜色循环分配给不同矢量图层；3) 在`addVectorLayer()`中添加颜色索引递增逻辑，确保每个新加载的矢量图层都有不同颜色 | System |
 | 2026-05-28 | **添加影像图层隐藏和视角切换功能**：1) 在 QgsMapCanvasWidget 中添加`m_rasterLayerVisible`成员变量；2) 修改`getAllLayerStatus()`返回影像图层可见性；3) 修改`updateMapCanvasLayers()`支持影像图层隐藏；4) 修改`toggleLayerVisibility()`支持影像图层可见性切换；5) 修改`switchToLayer()`对影像图层也设置视图范围 | System |
 | 2026-07-08 | **修复QtVS Tools Designer打开UI文件崩溃问题**：1) 将`QgsMapCanvasWidget.h`中所有QGIS头文件替换为前向声明；2) 在`QgsMapCanvasWidget.cpp`开头添加完整的QGIS头文件包含；3) 确保所有QGIS类指针和引用在头文件中正确声明，避免Designer进程解析QGIS头文件时因缺少运行时环境而崩溃 | System |
+| 2026-09-28 | **重构授权管理界面**：1) 新增申请码机制，用户生成加密的申请码（含机器码+CPU+计算机名）发送给开发者；2) 重写LicenseDialog UI，实现顶部标题区、状态卡片、本机信息区、Tab切换（申请授权/激活授权码）；3) LicenseManager新增接口：generateRequestCode()、getCPUInfo()、getComputerName()、getStoredStartDate()；4) 界面样式与设计图一致（深绿色主题、圆角卡片、Consolas字体） | System |
+| 2026-09-28 | **修复LicenseKeyGenerator与IMAGEPS互不识别问题**：1) 根本原因：两个工程的encryptData/decryptData内部对Base64处理方向相反（IMAGEPS在外部处理Base64，LicenseKeyGenerator在内部处理）；2) swapBytes偏移量不一致（IMAGEPS从i=1开始，LicenseKeyGenerator从i=0开始）；3) HMAC签名输入格式不一致（IMAGEPS不带冒号machinePrefix+dateStr，LicenseKeyGenerator带冒号machinePrefix+":"+dateStr）；4) 修复方案：统一让LicenseKeyGenerator对齐IMAGEPS——encryptData/decryptData内部不再处理Base64，swapBytes从i=1开始，HMAC输入不带冒号 | System |
 
 ---
 

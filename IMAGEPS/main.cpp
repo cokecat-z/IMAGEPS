@@ -29,7 +29,12 @@ int main(int argc, char *argv[])
 		a.setFont(QFont(family));
 	}
 
-	// 验证许可证
+	// === 1. 验证软件授权===
+	if (!PublicFunctions::validateSoftwareLicense()) {
+		return 0;
+	}
+
+	// === 2. 验证硬件狗许可证===
 	if (!PublicFunctions::validateDogLicense()) {
 		return 0;
 	}
@@ -38,4 +43,3 @@ int main(int argc, char *argv[])
 	w.show();
 	return a.exec();
 }
-

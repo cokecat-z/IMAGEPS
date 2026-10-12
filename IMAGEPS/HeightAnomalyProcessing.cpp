@@ -141,7 +141,12 @@ void HeightAnomalyProcessing::connects() {
 			if (QAction* action = qobject_cast<QAction*>(uiElement)) {
 				if (action) {
 					connect(action, &QAction::triggered, this, [=]() {
-						// 验证许可证
+						// === 1. 验证软件授权===
+						if (!PublicFunctions::validateSoftwareLicense()) {
+							return 0;
+						}
+
+						// === 2. 验证硬件狗许可证===
 						if (!PublicFunctions::validateDogLicense()) {
 							return 0;
 						}
@@ -155,7 +160,12 @@ void HeightAnomalyProcessing::connects() {
 			else if (QPushButton* button = qobject_cast<QPushButton*>(uiElement)) {
 				if (button) {
 					connect(button, &QPushButton::clicked, this, [=]() {
-						// 验证许可证
+						// === 1. 验证软件授权===
+						if (!PublicFunctions::validateSoftwareLicense()) {
+							return 0;
+						}
+
+						// === 2. 验证硬件狗许可证===
 						if (!PublicFunctions::validateDogLicense()) {
 							return 0;
 						}

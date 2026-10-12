@@ -187,12 +187,12 @@ void QgsMapCanvasWidget::loadImageAsync(const QString& filePath)
             return;
         }
 
-        if (fileSize > 5 * 1024 * 1024 * 1024LL) {
-            emit imageLoaded(false, QStringLiteral("错误: 文件过大（超过5GB），无法加载"));
-            m_loadingImage = false;
-            emit loadingFinished(false, QStringLiteral("错误: 文件过大"));
-            return;
-        }
+        //if (fileSize > 5 * 1024 * 1024 * 1024LL) {
+        //    emit imageLoaded(false, QStringLiteral("错误: 文件过大（超过5GB），无法加载"));
+        //    m_loadingImage = false;
+        //    emit loadingFinished(false, QStringLiteral("错误: 文件过大"));
+        //    return;
+        //}
 
         emit loadingProgress(10, QStringLiteral("检查金字塔文件..."));
         if (!checkAndBuildOverviews(filePath)) {

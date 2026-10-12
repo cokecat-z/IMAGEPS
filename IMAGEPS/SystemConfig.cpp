@@ -647,6 +647,19 @@ void SystemConfig::connects()
 	connect(ui.trueColorConver_colorAdjustWayBox, QOverload<int>::of(&QComboBox::currentIndexChanged),
 		this, &SystemConfig::updateWidgetStates);
 
+	connect(ui.checkBox_58, &QCheckBox::stateChanged, this, [this](int state) {
+		bool isChecked = (state == Qt::Checked);
+
+		ui.checkBox_59->setEnabled(isChecked);
+
+		if(!isChecked) {
+			ui.lineEdit_50->setEnabled(ui.checkBox_59->checkState());
+		}
+		else {
+			ui.lineEdit_50->setEnabled(isChecked);
+		}
+	});
+
 	connect(ui.checkBox_59, &QCheckBox::stateChanged, this, [this](int state) {
 		bool isChecked = (state == Qt::Checked);
 
@@ -671,6 +684,13 @@ void SystemConfig::connects()
 			for (QWidget* widget : imageEventColor_eventLightGroups[index]) {
 				widget->setEnabled(false);
 			}
+		}
+		// 当前选项对应的控件组 
+		if (index == 1 || index == 6) {
+			ui.checkBox_36->setEnabled(true);
+		}
+		else {
+			ui.checkBox_36->setEnabled(false);
 		}
 	});
 
@@ -10340,12 +10360,21 @@ void SystemConfig::ImageCropping(QStringList imagePath, QStringList polyShpPath,
 				cropType.appendChild(doc.createTextNode("1"));
 				root.appendChild(cropType);
 
-				QString mosaicToopFilepath = filePaths[ImageCropcurrentIndex];
-				QDomElement polyShp = doc.createElement("polyShp");
-				QDomElement polyShpFilePath = doc.createElement("polyShpFilePath");
-				polyShpFilePath.appendChild(doc.createTextNode(mosaicToopFilepath));  // 使用传入的裁切范围文件路径 
-				polyShp.appendChild(polyShpFilePath);
-				root.appendChild(polyShp);
+				if (filePaths.size() == 1) {
+					QDomElement polyShp = doc.createElement("polyShp");
+					QDomElement polyShpFilePath = doc.createElement("polyShpFilePath");
+					polyShpFilePath.appendChild(doc.createTextNode(polyShpPath[0]));  // 使用传入的裁切范围文件路径 
+					polyShp.appendChild(polyShpFilePath);
+					root.appendChild(polyShp);
+				}
+				else {
+					QString mosaicToopFilepath = filePaths[ImageCropcurrentIndex];
+					QDomElement polyShp = doc.createElement("polyShp");
+					QDomElement polyShpFilePath = doc.createElement("polyShpFilePath");
+					polyShpFilePath.appendChild(doc.createTextNode(mosaicToopFilepath));  // 使用传入的裁切范围文件路径 
+					polyShp.appendChild(polyShpFilePath);
+					root.appendChild(polyShp);
+				}
 
 				// 保存XML文件
 				QString xmlPath = projectdir + "Mosaic/PSImageCropCmd_" + QString::number(ImageCropcurrentIndex) + ".xml";

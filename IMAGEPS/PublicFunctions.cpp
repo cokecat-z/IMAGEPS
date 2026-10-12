@@ -800,3 +800,74 @@ bool PublicFunctions::validateDogLicense()
 
 	return true;
 }
+
+// 验证软件授权（调用外部授权检查程序）
+bool PublicFunctions::validateSoftwareLicense()
+{
+	QString exeDir = QCoreApplication::applicationDirPath();
+	QString licenseChecker = exeDir + "/IMAGEPSLicenseCheck.exe";
+	QString licenseApp = exeDir + "/IMAGEPSLicense-1.0.0-portable.exe";
+
+	// 检查授权程序是否存在
+	if (!QFileInfo::exists(licenseChecker)) {
+		QMessageBox::critical(nullptr,
+			QString::fromLocal8Bit("错误"),
+			QString::fromLocal8Bit("未找到授权检查程序 IMAGEPSLicenseCheck.exe，请确认安装完整。"),
+			QMessageBox::Ok);
+		return false;
+	}
+	if (!QFileInfo::exists(licenseApp)) {
+		QMessageBox::critical(nullptr,
+			QString::fromLocal8Bit("错误"),
+			QString::fromLocal8Bit("未找到授权申请程序 IMAGEPSLicense-1.0.0-portable.exe，请确认安装完整。"),
+			QMessageBox::Ok);
+		return false;
+	}
+
+	// 检查授权状态
+	auto checkLicense = [&]() -> bool {
+		QProcess process;
+		process.start(licenseChecker, QStringList());
+		if (!process.waitForFinished(30000)) {
+			return false;
+		}
+		return (process.exitCode() == 0);
+	};
+
+	bool licenseValid = checkLicense();
+	if (licenseValid) {
+		return true;
+	}
+
+	// 无授权，弹出交互对话框，让用户选择申请授权或退出
+	QMessageBox msgBox(QMessageBox::Warning,
+		QString::fromLocal8Bit("授权提示"),
+		QString::fromLocal8Bit("软件未检测到有效授权，是否进行授权申请？"),
+		QMessageBox::NoButton,
+		nullptr);
+	QPushButton *applyBtn = msgBox.addButton(QString::fromLocal8Bit("授权申请"), QMessageBox::ActionRole);
+	QPushButton *exitBtn = msgBox.addButton(QString::fromLocal8Bit("关闭"), QMessageBox::RejectRole);
+	msgBox.setDefaultButton(applyBtn);
+	msgBox.exec();
+
+	if (msgBox.clickedButton() == applyBtn) {
+		// 启动授权申请界面（等待用户完成授权操作后关闭）
+		QProcess licenseProcess;
+		licenseProcess.start(licenseApp, QStringList());
+		licenseProcess.waitForFinished(-1);
+
+		// 再次检查授权状态
+		licenseValid = checkLicense();
+		if (!licenseValid) {
+			QMessageBox::information(nullptr,
+				QString::fromLocal8Bit("授权提示"),
+				QString::fromLocal8Bit("授权申请未完成，软件即将退出。\n"
+										"请联系软件开发商获取有效授权。"),
+				QMessageBox::Ok);
+			return false;
+		}
+		return true;
+	}
+
+	return false;
+}

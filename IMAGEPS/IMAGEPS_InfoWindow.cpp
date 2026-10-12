@@ -355,7 +355,12 @@ void IMAGEPS_InfoWindow::connects()
 
 	// 3. 连接点击信号
 	connect(ui.listWidget, &QListWidget::itemClicked, [this](QListWidgetItem *item) {
-		// 验证许可证
+		// === 1. 验证软件授权===
+		if (!PublicFunctions::validateSoftwareLicense()) {
+			return;
+		}
+
+		// === 2. 验证硬件狗许可证===
 		if (!PublicFunctions::validateDogLicense()) {
 			return;
 		}
@@ -409,14 +414,24 @@ void IMAGEPS_InfoWindow::connects()
 	});
 
 	connect(ui.CloudReplaceTools_btn, &QPushButton::clicked, this, [this]() { 
-		// 验证许可证
+		// === 1. 验证软件授权===
+		if (!PublicFunctions::validateSoftwareLicense()) {
+			return 0;
+		}
+
+		// === 2. 验证硬件狗许可证===
 		if (!PublicFunctions::validateDogLicense()) {
 			return 0;
 		}
 		ImageCloudSnowShow->show();
 	});
 	connect(ui.CloudReplaceTools_btnf, &QPushButton::clicked, this, [this]() {
-		// 验证许可证
+		// === 1. 验证软件授权===
+		if (!PublicFunctions::validateSoftwareLicense()) {
+			return 0;
+		}
+
+		// === 2. 验证硬件狗许可证===
 		if (!PublicFunctions::validateDogLicense()) {
 			return 0;
 		}
@@ -424,14 +439,24 @@ void IMAGEPS_InfoWindow::connects()
 	});
 
 	connect(ui.HeightAnomalyDetection_btn, &QPushButton::clicked, this, [this]() {
-		// 验证许可证
+		// === 1. 验证软件授权===
+		if (!PublicFunctions::validateSoftwareLicense()) {
+			return 0;
+		}
+
+		// === 2. 验证硬件狗许可证===
 		if (!PublicFunctions::validateDogLicense()) {
 			return 0;
 		}
 		HeightAnomaly->show();
 	});
 	connect(ui.HeightAnomalyDetection_btnf, &QPushButton::clicked, this, [this]() {
-		// 验证许可证
+		// === 1. 验证软件授权===
+		if (!PublicFunctions::validateSoftwareLicense()) {
+			return 0;
+		}
+
+		// === 2. 验证硬件狗许可证===
 		if (!PublicFunctions::validateDogLicense()) {
 			return 0;
 		}
@@ -454,14 +479,24 @@ void IMAGEPS_InfoWindow::connects()
 	//});
 
 	connect(ui.Invalidvaluelookup_btn, &QPushButton::clicked, this, [this]() {
-		// 验证许可证
+		// === 1. 验证软件授权===
+		if (!PublicFunctions::validateSoftwareLicense()) {
+			return 0;
+		}
+
+		// === 2. 验证硬件狗许可证===
 		if (!PublicFunctions::validateDogLicense()) {
 			return 0;
 		}
 		InvalidValueHandl->show();
 	});
 	connect(ui.Invalidvaluelookup_btnf, &QPushButton::clicked, this, [this]() {
-		// 验证许可证
+		// === 1. 验证软件授权===
+		if (!PublicFunctions::validateSoftwareLicense()) {
+			return 0;
+		}
+
+		// === 2. 验证硬件狗许可证===
 		if (!PublicFunctions::validateDogLicense()) {
 			return 0;
 		}
@@ -469,29 +504,49 @@ void IMAGEPS_InfoWindow::connects()
 	});
 
     connect(ui.ImageSuperResolution_btn, &QPushButton::clicked, this, [this]() {
-        // 验证许可证
-        if (!PublicFunctions::validateDogLicense()) {
-            return 0;
-        }
+		// === 1. 验证软件授权===
+		if (!PublicFunctions::validateSoftwareLicense()) {
+			return 0;
+		}
+
+		// === 2. 验证硬件狗许可证===
+		if (!PublicFunctions::validateDogLicense()) {
+			return 0;
+		}
         imagesuper->show();
     });
     connect(ui.ImageSuperResolution_btnf, &QPushButton::clicked, this, [this]() {
-        // 验证许可证
-        if (!PublicFunctions::validateDogLicense()) {
-            return 0;
-        }
+		// === 1. 验证软件授权===
+		if (!PublicFunctions::validateSoftwareLicense()) {
+			return 0;
+		}
+
+		// === 2. 验证硬件狗许可证===
+		if (!PublicFunctions::validateDogLicense()) {
+			return 0;
+		}
         imagesuper->show();
     });
 
 	connect(ui.RemoteSensingImageDecompression_btn, &QPushButton::clicked, this, [this]() {
-		// 验证许可证
+		// === 1. 验证软件授权===
+		if (!PublicFunctions::validateSoftwareLicense()) {
+			return 0;
+		}
+
+		// === 2. 验证硬件狗许可证===
 		if (!PublicFunctions::validateDogLicense()) {
 			return 0;
 		}
 		FileDec->show();
 		});
 	connect(ui.RemoteSensingImageDecompression_btnf, &QPushButton::clicked, this, [this]() {
-		// 验证许可证
+		// === 1. 验证软件授权===
+		if (!PublicFunctions::validateSoftwareLicense()) {
+			return 0;
+		}
+
+		// === 2. 验证硬件狗许可证===
 		if (!PublicFunctions::validateDogLicense()) {
 			return 0;
 		}
@@ -499,6 +554,12 @@ void IMAGEPS_InfoWindow::connects()
 		});
 
 	connect(ui.Imageprocessing_btn, &QPushButton::clicked, this, [this]() {
+		// === 1. 验证软件授权===
+		if (!PublicFunctions::validateSoftwareLicense()) {
+			return 0;
+		}
+
+		// === 2. 验证硬件狗许可证===
 		if (!PublicFunctions::validateDogLicense()) {
 			return 0;
 		}
@@ -511,6 +572,12 @@ void IMAGEPS_InfoWindow::connects()
 		}
 	});
 	connect(ui.Imageprocessing_btnf, &QPushButton::clicked, this, [this]() {
+		// === 1. 验证软件授权===
+		if (!PublicFunctions::validateSoftwareLicense()) {
+			return 0;
+		}
+
+		// === 2. 验证硬件狗许可证===
 		if (!PublicFunctions::validateDogLicense()) {
 			return 0;
 		}
@@ -539,7 +606,12 @@ void IMAGEPS_InfoWindow::connects()
 	//});
 
 	connect(ui.Satellitedataprocessing_btn, &QPushButton::clicked, this, [this]() {
-		// 验证许可证
+		// === 1. 验证软件授权===
+		if (!PublicFunctions::validateSoftwareLicense()) {
+			return;
+		}
+
+		// === 2. 验证硬件狗许可证===
 		if (!PublicFunctions::validateDogLicense()) {
 			return;
 		}
@@ -562,7 +634,12 @@ void IMAGEPS_InfoWindow::connects()
 		window->showMaximized();
 	});
 	connect(ui.Satellitedataprocessing_btnf, &QPushButton::clicked, this, [this]() {
-		// 验证许可证
+		// === 1. 验证软件授权===
+		if (!PublicFunctions::validateSoftwareLicense()) {
+			return;
+		}
+
+		// === 2. 验证硬件狗许可证===
 		if (!PublicFunctions::validateDogLicense()) {
 			return;
 		}
@@ -586,7 +663,12 @@ void IMAGEPS_InfoWindow::connects()
 	});
 
     connect(ui.useManual_btn, &QPushButton::clicked, this, []() {
-		// 验证许可证
+		// === 1. 验证软件授权===
+		if (!PublicFunctions::validateSoftwareLicense()) {
+			return 0;
+		}
+
+		// === 2. 验证硬件狗许可证===
 		if (!PublicFunctions::validateDogLicense()) {
 			return 0;
 		}
@@ -603,7 +685,12 @@ void IMAGEPS_InfoWindow::connects()
 		}
 	});
 	connect(ui.useManual_btnf, &QPushButton::clicked, this, [this]() {
-		// 验证许可证
+		// === 1. 验证软件授权===
+		if (!PublicFunctions::validateSoftwareLicense()) {
+			return 0;
+		}
+
+		// === 2. 验证硬件狗许可证===
 		if (!PublicFunctions::validateDogLicense()) {
 			return 0;
 		}
@@ -621,7 +708,12 @@ void IMAGEPS_InfoWindow::connects()
 	});
 
 	connect(Map_mainToolBarAction.value("useManual_action"), &QAction::triggered, this, [this]() {
-		// 验证许可证
+		// === 1. 验证软件授权===
+		if (!PublicFunctions::validateSoftwareLicense()) {
+			return 0;
+		}
+
+		// === 2. 验证硬件狗许可证===
 		if (!PublicFunctions::validateDogLicense()) {
 			return 0;
 		}
@@ -1049,7 +1141,12 @@ void IMAGEPS_InfoWindow::connects()
 			if (QAction* action = qobject_cast<QAction*>(uiElement)) {
 				if (action) {
 					connect(action, &QAction::triggered, this, [=]() {
-						// 验证许可证
+						// === 1. 验证软件授权===
+						if (!PublicFunctions::validateSoftwareLicense()) {
+							return 0;
+						}
+
+						// === 2. 验证硬件狗许可证===
 						if (!PublicFunctions::validateDogLicense()) {
 							return 0;
 						}
@@ -1063,7 +1160,12 @@ void IMAGEPS_InfoWindow::connects()
 			else if (QPushButton* button = qobject_cast<QPushButton*>(uiElement)) {
 				if (button) {
 					connect(button, &QPushButton::clicked, this, [=]() {
-						// 验证许可证
+						// === 1. 验证软件授权===
+						if (!PublicFunctions::validateSoftwareLicense()) {
+							return 0;
+						}
+
+						// === 2. 验证硬件狗许可证===
 						if (!PublicFunctions::validateDogLicense()) {
 							return 0;
 						}
@@ -1084,7 +1186,12 @@ void IMAGEPS_InfoWindow::connects()
 
 void IMAGEPS_InfoWindow::newProActionSlot()
 {
-	// 验证许可证
+	// === 1. 验证软件授权===
+	if (!PublicFunctions::validateSoftwareLicense()) {
+		return;
+	}
+
+	// === 2. 验证硬件狗许可证===
 	if (!PublicFunctions::validateDogLicense()) {
 		return;
 	}
@@ -1110,7 +1217,12 @@ void IMAGEPS_InfoWindow::newProActionSlot()
 
 void IMAGEPS_InfoWindow::openProActionSlot()
 {
-	// 验证许可证
+	// === 1. 验证软件授权===
+	if (!PublicFunctions::validateSoftwareLicense()) {
+		return;
+	}
+
+	// === 2. 验证硬件狗许可证===
 	if (!PublicFunctions::validateDogLicense()) {
 		return;
 	}
@@ -1224,7 +1336,12 @@ void IMAGEPS_InfoWindow::addRecentProjectItem() {
 
 void IMAGEPS_InfoWindow::startToolProcess(const QString& toolName)
 {
-	// 验证许可证
+	// === 1. 验证软件授权===
+	if (!PublicFunctions::validateSoftwareLicense()) {
+		return;
+	}
+
+	// === 2. 验证硬件狗许可证===
 	if (!PublicFunctions::validateDogLicense()) {
 		return;
 	}
@@ -1276,7 +1393,12 @@ void IMAGEPS_InfoWindow::connectActionToTool(const QString& toolName, QAction* a
 {
 	if (action) {
 		connect(action, &QAction::triggered, this, [=]() {
-			// 验证许可证
+			// === 1. 验证软件授权===
+			if (!PublicFunctions::validateSoftwareLicense()) {
+				return 0;
+			}
+
+			// === 2. 验证硬件狗许可证===
 			if (!PublicFunctions::validateDogLicense()) {
 				return 0;
 			}
@@ -1301,7 +1423,12 @@ void IMAGEPS_InfoWindow::connectButtonToTool(const QString& toolName, QPushButto
 {
 	if (button) {
 		connect(button, &QPushButton::clicked, this, [=]() {
-			// 验证许可证
+			// === 1. 验证软件授权===
+			if (!PublicFunctions::validateSoftwareLicense()) {
+				return 0;
+			}
+
+			// === 2. 验证硬件狗许可证===
 			if (!PublicFunctions::validateDogLicense()) {
 				return 0;
 			}

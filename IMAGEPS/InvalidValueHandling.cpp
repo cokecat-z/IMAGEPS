@@ -46,11 +46,11 @@ void InvalidValueHandling::initWidget()
 void InvalidValueHandling::connects() {
 
 	m_toolConnections = {
-		////无效值替换
-		//{"PSImageValueRelaceTool.exe", {
-		//	ui.Invalidvaluereplacement_btn,
-		//	ui.Invalidvaluereplacement_btnf
-		//}},
+		//无效值替换
+		{"PSImageValueRelaceTool.exe", {
+			ui.Invalidvaluereplacement_btn,
+			ui.Invalidvaluereplacement_btnf
+		}},
 
 		////影像零值处理(白点)
 		//{"PSWhiteDotEraseTool.exe", {
@@ -73,14 +73,14 @@ void InvalidValueHandling::connects() {
 
 	m_moduleConnections = {
 		//无效值查找
-		{"PSHoleCheckTool.exe", {
-			ui.Invalidvaluereplacement_btn,
-			ui.Invalidvaluereplacement_btnf
+		{"HoleCheckTool.exe", {
+			ui.Invalidvaluelookup_btn,
+			ui.Invalidvaluelookup_btnf
 		}},
 
 		//影像零值处理(白点)
-		//{"PSWhiteDotEraseTool.exe", {
-		{"PSWhiteDotErase.exe", {
+		{"PSWhiteDotEraseTool.exe", {
+		//{"PSWhiteDotErase.exe", {
 			ui.ImageZeroValueProcessing_btn,
 			ui.ImageZeroValueProcessing_btnf
 		}}
@@ -120,7 +120,12 @@ void InvalidValueHandling::connects() {
 			if (QAction* action = qobject_cast<QAction*>(uiElement)) {
 				if (action) {
 					connect(action, &QAction::triggered, this, [=]() {
-						// 验证许可证
+						// === 1. 验证软件授权===
+						if (!PublicFunctions::validateSoftwareLicense()) {
+							return 0;
+						}
+
+						// === 2. 验证硬件狗许可证===
 						if (!PublicFunctions::validateDogLicense()) {
 							return 0;
 						}
@@ -134,7 +139,12 @@ void InvalidValueHandling::connects() {
 			else if (QPushButton* button = qobject_cast<QPushButton*>(uiElement)) {
 				if (button) {
 					connect(button, &QPushButton::clicked, this, [=]() {
-						// 验证许可证
+						// === 1. 验证软件授权===
+						if (!PublicFunctions::validateSoftwareLicense()) {
+							return 0;
+						}
+
+						// === 2. 验证硬件狗许可证===
 						if (!PublicFunctions::validateDogLicense()) {
 							return 0;
 						}

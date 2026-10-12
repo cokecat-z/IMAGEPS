@@ -131,6 +131,8 @@
     <ClCompile Include="FileDecompression.cpp" />
     <ClCompile Include="GLDisplayWidget.cpp" />
     <ClCompile Include="imagesuperresolution.cpp" />
+    <ClCompile Include="LicenseDialog.cpp" />
+    <ClCompile Include="LicenseManager.cpp" />
     <ClCompile Include="QgsMapCanvasWidget.cpp" />
     <ClCompile Include="HeightAnomalyProcessing.cpp" />
     <ClCompile Include="ImageCloudSnowProcessing.cpp" />
@@ -185,6 +187,8 @@
     <QtMoc Include="InvalidValueHandling.h" />
     <QtMoc Include="imagesuperresolution.h" />
     <QtMoc Include="FileDecompression.h" />
+    <QtMoc Include="LicenseDialog.h" />
+    <ClInclude Include="LicenseManager.h" />
     <ClInclude Include="Logger.h" />
     <ClInclude Include="PublicStruct.h" />
     <QtMoc Include="qcustomplot.h" />

@@ -862,7 +862,12 @@ void IMAGEPS::connects()
 		});
 
 	connect(Map_mainToolBarAction.value("useManual_action"), &QAction::triggered, this, [this]() {
-		// 验证许可证
+		// === 1. 验证软件授权===
+		if (!PublicFunctions::validateSoftwareLicense()) {
+			return 0;
+		}
+
+		// === 2. 验证硬件狗许可证===
 		if (!PublicFunctions::validateDogLicense()) {
 			return 0;
 		}
@@ -1000,7 +1005,6 @@ void IMAGEPS::connects()
 	connect(Map_mainToolBarAction["TestAreaDisplayView_action"], &QAction::triggered, this, [=]
 		{
 			setView(ui.dockWidget_9, ui.tabWidget, 0);
-			//setView(ui.dockWidget_9, ui.tabWidget, 1);
 		});
 
 	connect(Map_mainToolBarAction["attributeView_action"], &QAction::triggered, this, [=]
@@ -8353,7 +8357,7 @@ void IMAGEPS::sateImageDataList_TabWContextSlot(const QPoint& pos)
 			QFileInfo firstFileInfo(originImagePaths.first());
 			m_lastPath = firstFileInfo.absolutePath();
 
-			QStringList finalImagePaths = filterImageFiles(originImagePaths, "卫星影像数据");
+			QStringList finalImagePaths = filterImageFiles(originImagePaths, u8"卫星影像数据");
 
 			QStringList newDataModelPaths;
 
@@ -8521,7 +8525,7 @@ void IMAGEPS::sateImageDataList_TabWContextSlot(const QPoint& pos)
 			filePaths.append(dirIterator.next());
 		}
 
-		QStringList finalImagePaths = filterImageFiles(filePaths, "卫星影像数据");
+		QStringList finalImagePaths = filterImageFiles(filePaths, u8"卫星影像数据");
 		bool hasNewFiles = false;
 
 		// 使用局部变量暂存新增路径，避免并行时数据竞争
@@ -13868,9 +13872,10 @@ QStringList IMAGEPS::filterImageFiles(const QStringList& filePaths, QString titl
 	// 存储最终结果
 	QStringList finalImagePaths;
 
+	// 当title非空时，缓存有RPC文件的路径，避免后续重复访问文件系统
+	QSet<QString> filesWithRpc;
+
 	if (!title.isEmpty()) {
-		// 首先检查所有文件是否有对应的RPC文件 
-		bool hasAtLeastOneRpc = false;
 		for (const QString& filePath : filePaths) {
 			QFileInfo fileInfo(filePath);
 			QString suffix = fileInfo.suffix().toLower();
@@ -13888,23 +13893,17 @@ QStringList IMAGEPS::filterImageFiles(const QStringList& filePaths, QString titl
 			if (isCloudFile) continue; // 跳过云标记文件
 
 			// 检查当前文件是否有对应的RPC文件（从配置读取）
-			bool hasRpc = false;
 			for (const QString& rpcExt : m_rpcFileExtensions) {
 				QString rpcFilePath = dirPath + "/" + baseName + rpcExt;
 				if (QFile::exists(rpcFilePath)) {
-					hasRpc = true;
+					filesWithRpc.insert(filePath);
 					break;
 				}
-			}
-
-			if (hasRpc) {
-				hasAtLeastOneRpc = true;
-				break;
 			}
 		}
 
 		// 如果没有找到任何RPC文件，直接返回空列表
-		if (!hasAtLeastOneRpc) {
+		if (filesWithRpc.isEmpty()) {
 			return finalImagePaths;
 		}
 	}
@@ -14032,6 +14031,10 @@ QStringList IMAGEPS::filterImageFiles(const QStringList& filePaths, QString titl
 				}
 
 				if (isSupportedImage) {
+					// title非空时，通过缓存判断是否有RPC文件，避免重复访问文件系统
+					if (!title.isEmpty() && !filesWithRpc.contains(fileInfo.absoluteFilePath())) {
+						continue;
+					}
 					finalImagePaths.append(fileInfo.absoluteFilePath());
 				}
 			}
