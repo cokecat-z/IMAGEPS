@@ -65,6 +65,9 @@
     <QtMoc Include="ImageInfoShow.h">
       <Filter>Header Files</Filter>
     </QtMoc>
+    <ClInclude Include="ImageIntersectEngine.h">
+      <Filter>Header Files\Tools</Filter>
+    </ClInclude>
     <QtMoc Include="qcustomplot.h">
       <Filter>Header Files</Filter>
     </QtMoc>
@@ -130,6 +133,9 @@
     <ClCompile Include="ImageInfoShow.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="ImageIntersectEngine.cpp">
+      <Filter>Source Files\Tools</Filter>
+    </ClCompile>
     <ClCompile Include="qcustomplot.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -145,6 +151,12 @@
     <ClCompile Include="Logger.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="UnattendedMonitor.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <QtMoc Include="UnattendedMonitor.h">
+      <Filter>Header Files</Filter>
+    </QtMoc>
     <ClCompile Include="HeightAnomalyProcessing.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>

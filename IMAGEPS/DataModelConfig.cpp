@@ -279,6 +279,232 @@ QString DataModelConfig::BuildSatModelMakerCmdXML(QStringList filenamelist, cons
 	return xmlPath;
 }
 
+/**
+ * @brief 解析 SatModelMakerCmdout.xml，把模型填充到表格并标记已配对影像
+ *        与 BuildmodelSlot 中的解析逻辑保持一致，供无人值守同步流程复用
+ */
+bool DataModelConfig::parseSatModelMakerCmdout(const QString& xmlPath)
+{
+	QFile file(xmlPath);
+	if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+		PROJECT_LOG_ERROR(m_imagePS->CurrentConfig, QString::fromLocal8Bit("打开SatModelMakerCmdout.xml文件失败"));
+		return false;
+	}
+
+	QXmlStreamReader xml(&file);
+	QRegularExpression modelRegex("^Model_\\d+$"); // 匹配 Model_0, Model_1, ..., Model_N
+
+	while (!xml.atEnd() && !xml.hasError()) {
+		QXmlStreamReader::TokenType token = xml.readNext();
+		if (token != QXmlStreamReader::StartElement)
+			continue;
+
+		QString elementName = xml.name().toString();
+		if (!modelRegex.match(elementName).hasMatch())
+			continue;
+
+		QMap<QString, QString> modelData;
+		while (!(xml.tokenType() == QXmlStreamReader::EndElement &&
+			xml.name() == elementName)) {
+			if (xml.tokenType() == QXmlStreamReader::StartElement) {
+				QString childName = xml.name().toString();
+				xml.readNext();
+				if (xml.tokenType() == QXmlStreamReader::Characters) {
+					modelData[childName] = xml.text().toString().trimmed();
+				}
+			}
+			xml.readNext();
+		}
+
+		int newRowIndex = ui.tableWidget_2->rowCount();
+		ui.tableWidget_2->insertRow(newRowIndex);
+		for (int col = 0; col < ui.tableWidget_2->columnCount(); col++) {
+			if (!ui.tableWidget_2->item(newRowIndex, col)) {
+				QTableWidgetItem* item = new QTableWidgetItem;
+				item->setTextAlignment(Qt::AlignHCenter | Qt::AlignVCenter);
+				ui.tableWidget_2->setItem(newRowIndex, col, item);
+			}
+		}
+
+		QFileInfo fileInfoNadImageName(modelData[QString::fromLocal8Bit("NadImageName")]);
+		QString nadBaseName = fileInfoNadImageName.completeBaseName();
+		QFileInfo fileInfoMulImageName(modelData[QString::fromLocal8Bit("MulImageName")]);
+		QString mulBaseName = fileInfoMulImageName.completeBaseName();
+		QFileInfo fileInfofwdImageName(modelData[QString::fromLocal8Bit("FwdImageName")]);
+		QString fwdBaseName = fileInfofwdImageName.completeBaseName();
+		QFileInfo fileInfobwdImageName(modelData[QString::fromLocal8Bit("BwdImageName")]);
+		QString bwdBaseName = fileInfobwdImageName.completeBaseName();
+
+		// 检查第2/4/5/6列是否有重复
+		bool isDuplicate = false;
+		for (int row = 0; row < ui.tableWidget_2->rowCount(); ++row) {
+			QString existingNad = ui.tableWidget_2->item(row, 2) ? ui.tableWidget_2->item(row, 2)->text() : "";
+			QString existingMul = ui.tableWidget_2->item(row, 6) ? ui.tableWidget_2->item(row, 6)->text() : "";
+			QString existingFwd = ui.tableWidget_2->item(row, 4) ? ui.tableWidget_2->item(row, 4)->text() : "";
+			QString existingBwd = ui.tableWidget_2->item(row, 5) ? ui.tableWidget_2->item(row, 5)->text() : "";
+
+			if (existingNad == nadBaseName && existingMul == mulBaseName &&
+				existingFwd == fwdBaseName && existingBwd == bwdBaseName) {
+				isDuplicate = true;
+				break;
+			}
+		}
+
+		if (isDuplicate) {
+			ui.tableWidget_2->removeRow(newRowIndex);
+			continue;
+		}
+
+		ui.tableWidget_2->item(newRowIndex, 0)->setText(QString::number(newRowIndex + 1));
+		ui.tableWidget_2->item(newRowIndex, 1)->setText(modelData[QString::fromLocal8Bit("ModelID")]);
+		ui.tableWidget_2->item(newRowIndex, 3)->setText(QString::fromLocal8Bit("否"));
+		ui.tableWidget_2->item(newRowIndex, 2)->setText(nadBaseName);
+		ui.tableWidget_2->item(newRowIndex, 6)->setText(mulBaseName);
+		ui.tableWidget_2->item(newRowIndex, 4)->setText(fwdBaseName);
+		ui.tableWidget_2->item(newRowIndex, 5)->setText(bwdBaseName);
+
+		// 已进入模型的影像从"待配对列表"中移除
+		auto itnad = DataModelfilenames.find(modelData[QString::fromLocal8Bit("NadImageName")]);
+		if (itnad != DataModelfilenames.end())
+			itnad.value() = false;
+		auto itmul = DataModelfilenames.find(modelData[QString::fromLocal8Bit("MulImageName")]);
+		if (itmul != DataModelfilenames.end())
+			itmul.value() = false;
+		auto itfwd = DataModelfilenames.find(modelData[QString::fromLocal8Bit("FwdImageName")]);
+		if (itfwd != DataModelfilenames.end())
+			itfwd.value() = false;
+		auto itbwd = DataModelfilenames.find(modelData[QString::fromLocal8Bit("BwdImageName")]);
+		if (itbwd != DataModelfilenames.end())
+			itbwd.value() = false;
+
+		const QStringList modelImageNames = { nadBaseName, mulBaseName, fwdBaseName, bwdBaseName };
+		for (const QString& baseName : modelImageNames) {
+			if (baseName.isEmpty())
+				continue;
+			QList<QTableWidgetItem*> items = ui.tableWidget->findItems(baseName, Qt::MatchExactly);
+			for (QTableWidgetItem* item : items) {
+				if (item->column() == 1)
+					ui.tableWidget->removeRow(item->row());
+			}
+		}
+
+		ui.tableWidget_2->resizeColumnsToContents();
+	}
+
+	if (xml.hasError()) {
+		PROJECT_LOG_ERROR(m_imagePS->CurrentConfig, QString::fromLocal8Bit("SatModelMakerCmdout.xml文件格式有误!") + xml.errorString());
+		file.close();
+		return false;
+	}
+
+	file.close();
+	return true;
+}
+
+/**
+ * @brief 无人值守模型配对预处理：同步构建模型并校验，从根源避免连接点匹配阶段报错
+ * @param filenames 参与配对的影像（为空时使用已勾选的待配对影像）
+ * @param errMsg 失败原因
+ * @param unmatched 未匹配到模型的影像（输出）
+ * @param timeoutMinutes 算子执行超时时间（分钟）
+ */
+bool DataModelConfig::buildMatchModelPairing(const QStringList& filenames,
+	QString* errMsg,
+	QStringList* unmatched,
+	int timeoutMinutes)
+{
+	setProjectdir();
+	if (projectdir.isEmpty()) {
+		if (errMsg) *errMsg = QString::fromLocal8Bit("工程目录为空，无法进行模型配对");
+		return false;
+	}
+
+	loadFile(filenames);
+
+	int selectedCount = 0;
+	for (auto it = DataModelfilenames.begin(); it != DataModelfilenames.end(); ++it) {
+		if (it.value())
+			selectedCount++;
+	}
+	if (selectedCount < 1) {
+		if (errMsg) *errMsg = QString::fromLocal8Bit("没有待配对的影像");
+		return false;
+	}
+
+	QString outXmlPath = projectdir + QString::fromLocal8Bit("SatTiePointMatch") + "/" + "SatModelMakerCmdout.xml";
+	if (!removeFileIfExists(outXmlPath)) {
+		if (errMsg) *errMsg = QString::fromLocal8Bit("无法清理旧模型文件SatModelMakerCmdout.xml");
+		return false;
+	}
+
+	QString xmlPath = BuildSatModelMakerCmdXML(filenames, "SatTiePointMatch");
+	if (xmlPath.isEmpty()) {
+		if (errMsg) *errMsg = QString::fromLocal8Bit("创建模型配对任务单失败");
+		return false;
+	}
+
+	QString authCmd;
+#ifdef Q_OS_LINUX
+	authCmd = QDir(m_imagePS->appDirPath).filePath(QString::fromLocal8Bit("linux64/PSSatModelMakerCmd.x"));
+#else
+	authCmd = QDir(m_imagePS->appDirPath).filePath(QString::fromLocal8Bit("Software/DsmMatch_64/PSSatModelMakerCmd.exe"));
+#endif
+	if (!QFileInfo::exists(authCmd)) {
+		if (errMsg) *errMsg = QString::fromLocal8Bit("模型配对程序不存在: ") + authCmd;
+		return false;
+	}
+
+	PROJECT_LOG_INFO(m_imagePS->CurrentConfig, QString::fromLocal8Bit("无人值守模型配对开始执行"));
+	QProcess process(this);
+	process.start(authCmd, QStringList() << xmlPath);
+	if (!process.waitForStarted(30000)) {
+		if (errMsg) *errMsg = QString::fromLocal8Bit("模型配对程序启动失败: ") + process.errorString();
+		return false;
+	}
+
+	int timeoutMs = qMax(1, timeoutMinutes) * 60 * 1000;
+	if (!process.waitForFinished(timeoutMs)) {
+		process.kill();
+		process.waitForFinished(5000);
+		if (errMsg) *errMsg = QString::fromLocal8Bit("模型配对执行超时(%1分钟)").arg(timeoutMinutes);
+		return false;
+	}
+
+	if (!QFileInfo::exists(outXmlPath)) {
+		if (errMsg) *errMsg = QString::fromLocal8Bit("模型配对未生成成果文件SatModelMakerCmdout.xml");
+		return false;
+	}
+
+	if (!parseSatModelMakerCmdout(outXmlPath)) {
+		if (errMsg) *errMsg = QString::fromLocal8Bit("解析SatModelMakerCmdout.xml失败");
+		return false;
+	}
+
+	if (ui.tableWidget_2->rowCount() == 0) {
+		if (errMsg) *errMsg = QString::fromLocal8Bit("模型配对结果为空，请检查影像命名或RPC文件");
+		return false;
+	}
+
+	// 未进入模型的影像仍保留在待配对表格中
+	if (unmatched) {
+		unmatched->clear();
+		for (int row = 0; row < ui.tableWidget->rowCount(); ++row) {
+			QTableWidgetItem* item = ui.tableWidget->item(row, 1);
+			if (item && !item->text().trimmed().isEmpty())
+				unmatched->append(item->text().trimmed());
+		}
+	}
+
+	// 同步生成 MatchModel.xml，保证工程配置文件完整
+	writeMatchModelFromSatModelMakerCmdout();
+
+	PROJECT_LOG_INFO(m_imagePS->CurrentConfig,
+		QString::fromLocal8Bit("无人值守模型配对完成，模型数量: %1，未入模型影像: %2")
+		.arg(ui.tableWidget_2->rowCount())
+		.arg(unmatched ? unmatched->size() : 0));
+	return true;
+}
+
 void DataModelConfig::BuildmodelSlot()
 {
 	if (!DataModelBool)

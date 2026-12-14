@@ -4,6 +4,19 @@
 
 #include "SystemConfig.h"
 #include "IMAGEPS.h"
+#include "ImageIntersectEngine.h"
+#include <QMessageBox>
+#include <QTimer>
+#include <QCoreApplication>
+#include <QEventLoop>
+#include <QSignalBlocker>
+#include <QFileInfo>
+#include <QProgressDialog>
+#include <QElapsedTimer>
+#include <QScopedPointer>
+#include <QTableWidget>
+#include <QHeaderView>
+#include <functional>
 
 SystemConfig::SystemConfig(IMAGEPS* parentImagePS, QWidget* parent)
 	: QDialog(parent)
@@ -48,11 +61,9 @@ SystemConfig::SystemConfig(IMAGEPS* parentImagePS, QWidget* parent)
 
 	m_maxConcurrentProcesses = ui.runEnviron_taskBox->currentText().toInt();
 
+	initUnattendedResolutionTable();
 	loadSettings();
 	setupCustomWorkflowPage(); // 初始化自定义流程页面 
-	//ui.imageMatch_connectMatchModeBox->setView(new QListView());
-	//ui.imageMatch_connectMatchModeBox->view()->setTextElideMode(Qt::ElideNone); // 禁止省略号
-	//ui.imageMatch_connectMatchModeBox->view()->setMinimumWidth(ui.imageMatch_connectMatchModeBox->width() * 2); // 下拉框更宽
 }
 
 QSize SystemConfig::sizeHint() const
@@ -694,6 +705,55 @@ void SystemConfig::connects()
 		}
 	});
 
+	// 无人值守：自动计算投影带勾选态联动 3 个下拉 + 3 个 label 的使能
+	connect(ui.unattended_autoZoneCheckBox, &QCheckBox::toggled, this,
+		[this](bool checked) {
+			ui.unattended_projTypeLabel->setEnabled(checked);
+			ui.unattended_bandModeLabel->setEnabled(checked);
+			ui.unattended_withZoneLabel->setEnabled(checked);
+			ui.unattended_projTypeBox->setEnabled(checked);
+			ui.unattended_bandModeBox->setEnabled(checked);
+			ui.unattended_withZoneBox->setEnabled(checked);
+		});
+
+	connect(ui.unattended_projTypeBox, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [=]() {
+
+		QString currentText = ui.unattended_projTypeBox->currentText();
+
+		if (currentText == QString::fromLocal8Bit("UTM") || currentText == QString::fromLocal8Bit("WGS84")) {
+			ui.unattended_bandModeBox->setEnabled(false);   // 禁用 
+			ui.unattended_bandModeBox->setCurrentIndex(1);
+			ui.unattended_withZoneBox->setEnabled(false);   // 禁用 
+		}
+		else {
+			ui.unattended_bandModeBox->setEnabled(true);    // 启用 
+			ui.unattended_withZoneBox->setEnabled(true);    // 启用 
+		}
+		});
+
+	// 无人值守：星源分辨率表 —— 添加一行（星源/多光谱/全色）
+	connect(ui.unattended_addResolutionButton, &QPushButton::clicked, this, [this]() {
+		const int row = ui.unattended_resolutionTable->rowCount();
+		ui.unattended_resolutionTable->insertRow(row);
+		for (int col = 0; col < ui.unattended_resolutionTable->columnCount(); ++col)
+			ui.unattended_resolutionTable->setItem(row, col, new QTableWidgetItem);
+		ui.unattended_resolutionTable->setCurrentCell(row, 0);
+		ui.unattended_resolutionTable->editItem(ui.unattended_resolutionTable->item(row, 0));
+	});
+
+	// 无人值守：星源分辨率表 —— 删除选中行（自底向上，避免行号错位）
+	connect(ui.unattended_removeResolutionButton, &QPushButton::clicked, this, [this]() {
+		for (int row = ui.unattended_resolutionTable->rowCount() - 1; row >= 0; --row) {
+			bool selected = false;
+			for (int col = 0; col < ui.unattended_resolutionTable->columnCount() && !selected; ++col) {
+				const QTableWidgetItem* item = ui.unattended_resolutionTable->item(row, col);
+				if (item && item->isSelected())
+					selected = true;
+			}
+			if (selected)
+				ui.unattended_resolutionTable->removeRow(row);
+		}
+	});
 
 	// 监听页面切换
 	connect(ui.stackedWidget, &QStackedWidget::currentChanged, [this](int index) {
@@ -705,7 +765,7 @@ void SystemConfig::connects()
 	connect(this, &SystemConfig::FunctionAbnormalExit, this,
 		[=](QString title) {
 		
-		if (!m_imagePS->getWorkProcessflag()) {
+		if (!m_imagePS->getWorkProcessflag() && !m_unattendedMode) {
 			logEdit->append(QString::fromLocal8Bit("****") + title);
 		}
 	});
@@ -754,6 +814,126 @@ void SystemConfig::setProjectdir() {
 		projectdir = m_imagePS->projectdir;
 	}
 }
+
+/**
+ * @brief 按预设生产配置应用流程节点开关（生产配置页的节点使能）
+ * @param switches key: Pyramid/TiePointMatch/ControlPointMatch/FreeNetAdjust/ControlNetAdjust/
+ *                 Ortho/Fusion/TrueColor/Dodging/Mosaic/SmartMosaic，value: true=参与运算
+ */
+void SystemConfig::applyProductionFlowSwitches(const QMap<QString, bool>& switches)
+{
+	QMap<QString, QWidget*> nodeMap;
+	nodeMap["Pyramid"] = ui.widget;
+	nodeMap["TiePointMatch"] = ui.widget_2;
+	nodeMap["ControlPointMatch"] = ui.widget_3;
+	nodeMap["Ortho"] = ui.widget_4;
+	nodeMap["FreeNetAdjust"] = ui.widget_5;
+	nodeMap["ControlNetAdjust"] = ui.widget_6;
+	nodeMap["Fusion"] = ui.widget_7;
+	nodeMap["Dodging"] = ui.widget_8;
+	nodeMap["TrueColor"] = ui.widget_9;
+	nodeMap["Mosaic"] = ui.widget_10;
+
+	// 首次应用前备份原始状态，流程结束后用于还原（多次调用不会覆盖首次备份）
+	if (!m_flowSwitchBackupValid) {
+		for (auto it = nodeMap.begin(); it != nodeMap.end(); ++it) {
+			if (it.value())
+				m_flowSwitchBackup[it.key()] = it.value()->isEnabled();
+		}
+		m_flagMosaicBackup = m_flagMosaic;
+		m_flowSwitchBackupValid = true;
+	}
+
+	for (auto it = switches.begin(); it != switches.end(); ++it) {
+		// 智能镶嵌不是独立节点，而是"影像镶嵌"节点的两种模式之一
+		if (it.key() == QStringLiteral("SmartMosaic")) {
+			if (it.value())
+				m_flagMosaic = true;
+			QPixmap icon(it.value()
+				? QString::fromLocal8Bit(":/resource/menu/流程/智能镶嵌.png")
+				: QString::fromLocal8Bit(":/resource/menu/流程/影像镶嵌.png"));
+			ui.label_124->setPixmap(icon);
+			ui.label_124->setScaledContents(true);
+			PROJECT_LOG_INFO(m_imagePS->CurrentConfig, QString::fromLocal8Bit("无人值守流程节点[影像镶嵌模式]：") + (it.value() ? QString::fromLocal8Bit("智能镶嵌") : QString::fromLocal8Bit("常规镶嵌")));
+			continue;
+		}
+
+		QWidget* node = nodeMap.value(it.key(), nullptr);
+		if (!node)
+			continue;
+
+		// 复用右键菜单的使能/图标切换逻辑，避免重复维护图标资源映射
+		if (node->isEnabled() != it.value())
+			handlewidgetRightClick(node, QPoint());
+
+		PROJECT_LOG_INFO(m_imagePS->CurrentConfig,
+			QString::fromLocal8Bit("无人值守流程节点[%1]：%2").arg(it.key(), it.value() ? QString::fromLocal8Bit("参与运算") : QString::fromLocal8Bit("不参与运算")));
+	}
+}
+
+/**
+ * @brief 还原无人值守流程开始时备份的节点使能状态与镶嵌模式
+ *        只还原无人值守模式临时改动过的内容，未改动过则为空操作
+ */
+void SystemConfig::restoreProductionFlowSwitches()
+{
+	if (!m_flowSwitchBackupValid)
+		return;
+
+	QMap<QString, QWidget*> nodeMap;
+	nodeMap["Pyramid"] = ui.widget;
+	nodeMap["TiePointMatch"] = ui.widget_2;
+	nodeMap["ControlPointMatch"] = ui.widget_3;
+	nodeMap["Ortho"] = ui.widget_4;
+	nodeMap["FreeNetAdjust"] = ui.widget_5;
+	nodeMap["ControlNetAdjust"] = ui.widget_6;
+	nodeMap["Fusion"] = ui.widget_7;
+	nodeMap["Dodging"] = ui.widget_8;
+	nodeMap["TrueColor"] = ui.widget_9;
+	nodeMap["Mosaic"] = ui.widget_10;
+
+	for (auto it = m_flowSwitchBackup.begin(); it != m_flowSwitchBackup.end(); ++it) {
+		QWidget* node = nodeMap.value(it.key(), nullptr);
+		if (!node)
+			continue;
+		// 与正向设置一致，复用右键菜单的使能/图标切换逻辑
+		if (node->isEnabled() != it.value())
+			handlewidgetRightClick(node, QPoint());
+	}
+
+	// 还原镶嵌模式图标与标记
+	if (m_flagMosaic != m_flagMosaicBackup) {
+		m_flagMosaic = m_flagMosaicBackup;
+		QPixmap icon(m_flagMosaic
+			? QString::fromLocal8Bit(":/resource/menu/流程/智能镶嵌.png")
+			: QString::fromLocal8Bit(":/resource/menu/流程/影像镶嵌.png"));
+		ui.label_124->setPixmap(icon);
+		ui.label_124->setScaledContents(true);
+	}
+
+	m_flowSwitchBackup.clear();
+	m_flowSwitchBackupValid = false;
+
+	if (m_imagePS) {
+		PROJECT_LOG_INFO(m_imagePS->CurrentConfig,
+			QString::fromLocal8Bit("无人值守流程节点状态已还原为流程开始前的配置"));
+	}
+}
+
+/**
+ * @brief 自动计算投影带：根据影像经纬度范围 + 投影类型 + 分带方式 + 带号策略，生成目标投影 WKT
+ *
+ * 逻辑：
+ *   1. 遍历所有影像，取外接矩形的中心经线作为算带依据；
+ *   2. 3度分带 = round(center / 3)，6度分带 = floor(center / 6) + 31（UTM 约定 6度带从 31 起算，覆盖全球）；
+ *   3. 带号只影响 PROJCS 名称（方便人眼识别），参数本身 central_meridian 是实际算出来的；
+ *   4. CGCS2000 / WGS84 走 Transverse_Mercator，UTM 走统一 WGS84/UTM 模板并设置 scale_factor=0.9996；
+ *   5. 返回完整 WKT，上层写入 systemConfig.ini 供后续 OrthoRectificationFusion 使用。
+ */
+// 注意：原 SystemConfig::computeAutoZoneProjection 已废弃（自拼 WKT 与 SetOrthoInfo 预定义表不一致）。
+// 自动计算投影带的正确入口现在是 IMAGEPS::runUnattendedJob → SetOrthoInfoWidget->findCoordinateSystem/findUTMCoordinateSystem，
+// 内部走的是 getImageMetadata（Corners 由 IMAGEPS 加载影像时填充，RPC-only 影像也可用）+ tranData 查表路径，
+// 与 SetOrthoInfo 人工操作返回的 WKT 100% 一致。
 
 void SystemConfig::itemSlot(QMap<QString, bool>& itemfunModuleBool)
 {
@@ -1281,6 +1461,10 @@ void SystemConfig::itemswitchSlot(QListWidgetItem* item)
 	{
 		ui.stackedWidget->setCurrentWidget(ui.automationProcess1_Page);
 	}
+	else if (item->text() == QString::fromLocal8Bit("无人值守"))
+	{
+		ui.stackedWidget->setCurrentWidget(ui.unattended_Page);
+	}
 	else if (item->text() == QString::fromLocal8Bit("自定义流程"))
 	{
 		ui.stackedWidget->setCurrentWidget(ui.CustomWorkflow_page);
@@ -1300,6 +1484,8 @@ void SystemConfig::settingShowWidget(QString title)
 	if (title == QString::fromLocal8Bit("运行环境"))
 	{
 		ui.stackedWidget->setCurrentWidget(ui.runEnviron_Page);
+		// 影像求交配置归属于运行环境页，显示前同步当前工程的求交配置
+		loadImageIntersectConfigFromProject();
 	}
 	else if (title == QString::fromLocal8Bit("影像云检"))
 	{
@@ -1395,6 +1581,10 @@ void SystemConfig::settingShowWidget(QString title)
 	{
 		ui.stackedWidget->setCurrentWidget(ui.CustomWorkflow_page);
 	}
+	else if (title == QString::fromLocal8Bit("无人值守"))
+	{
+		ui.stackedWidget->setCurrentWidget(ui.unattended_Page);
+	}
 
 	/*if (title == QString::fromLocal8Bit("金字塔创建"))
 	{
@@ -1455,6 +1645,74 @@ void SystemConfig::settingShowWidget(QString title)
 		}
 	}*/
 	
+	// 影像求交参数变化时实时写入当前工程 config.json（ini 仍由保存/应用按钮统一写入），
+	// 确保系统配置页与右键菜单两个入口的取值始终一致
+	connect(ui.intersect_referenceRangeBox, QOverload<int>::of(&QComboBox::currentIndexChanged),
+		this, [this](int) { saveImageIntersectConfigToProject(); });
+	connect(ui.intersect_originalRangeBox, QOverload<int>::of(&QComboBox::currentIndexChanged),
+		this, [this](int) { saveImageIntersectConfigToProject(); });
+	connect(ui.intersect_thresholdBox, QOverload<double>::of(&QDoubleSpinBox::valueChanged),
+		this, [this](double) { saveImageIntersectConfigToProject(); });
+	connect(ui.intersect_maskSampleBox, QOverload<int>::of(&QSpinBox::valueChanged),
+		this, [this](int) { saveImageIntersectConfigToProject(); });
+	// 复选框状态变更即时生效：后续模块求交路径下一次执行时根据复选框决定走自研引擎还是原生算子
+	connect(ui.intersect_useEngineCheckBox, &QCheckBox::toggled,
+		this, [this](bool checked) {
+		Q_UNUSED(checked);
+		// 立即写入配置，确保跨模块/重启仍保持选择
+		QSettings settings(QSettings::IniFormat, QSettings::UserScope, "IMAGEPS", "IMAGEPS");
+		settings.beginGroup("ImageIntersect");
+		settings.setValue("useEngine", ui.intersect_useEngineCheckBox->isChecked());
+		settings.endGroup();
+	});
+}
+
+ImageIntersectConfig SystemConfig::imageIntersectConfig() const
+{
+	ImageIntersectConfig config;
+	config.referenceRange = (ui.intersect_referenceRangeBox->currentIndex() == 1)
+		? ImageIntersectConfig::ValidPixels : ImageIntersectConfig::BoundingBox;
+	config.originalRange = (ui.intersect_originalRangeBox->currentIndex() == 1)
+		? ImageIntersectConfig::ValidPixels : ImageIntersectConfig::BoundingBox;
+	config.thresholdRatio = ui.intersect_thresholdBox->value();
+	config.maskSampleSize = ui.intersect_maskSampleBox->value();
+	return config;
+}
+
+void SystemConfig::setImageIntersectConfig(const ImageIntersectConfig& config)
+{
+	// 阻断信号，避免回写形成循环
+	QSignalBlocker referenceBlocker(ui.intersect_referenceRangeBox);
+	QSignalBlocker originalBlocker(ui.intersect_originalRangeBox);
+	QSignalBlocker thresholdBlocker(ui.intersect_thresholdBox);
+	QSignalBlocker sampleBlocker(ui.intersect_maskSampleBox);
+
+	ui.intersect_referenceRangeBox->setCurrentIndex(
+		config.referenceRange == ImageIntersectConfig::ValidPixels ? 1 : 0);
+	ui.intersect_originalRangeBox->setCurrentIndex(
+		config.originalRange == ImageIntersectConfig::ValidPixels ? 1 : 0);
+	ui.intersect_thresholdBox->setValue(config.thresholdRatio);
+	ui.intersect_maskSampleBox->setValue(config.maskSampleSize);
+}
+
+void SystemConfig::loadImageIntersectConfigFromProject()
+{
+	setProjectdir();
+	const QString dir = projectdir.trimmed();
+	if (dir.isEmpty() || !QFileInfo::exists(ImageIntersectEngine::configPath(dir))) {
+		return;
+	}
+	setImageIntersectConfig(ImageIntersectConfig::load(dir));
+}
+
+void SystemConfig::saveImageIntersectConfigToProject()
+{
+	setProjectdir();
+	const QString dir = projectdir.trimmed();
+	if (dir.isEmpty()) {
+		return;
+	}
+	imageIntersectConfig().save(dir);
 }
 
 //////////////////////////////
@@ -1720,19 +1978,57 @@ void SystemConfig::saveSettings()
 	settings.setValue("checkBox28", ui.checkBox_28->isChecked());
 	settings.endGroup();
 
-	////自动化流程一
-	//settings.beginGroup("LabelStates");
-	//// 保存启用/禁用状态 
-	//for (int i = 74; i <= 83; ++i) {
-	//	QLabel* label = findChild<QLabel*>(QString("label_%1").arg(i));
-	//	if (label) {
-	//		settings.setValue(QString("label%1_enabled").arg(i), label->isEnabled());
-	//		settings.setValue(QString("label%1_text").arg(i), label->text());
-	//		settings.setValue(QString("label%1_stylesheet").arg(i), label->styleSheet());
-	//	}
-	//}
-	//settings.endGroup();
+	// 保存影像求交页面设置 
+	settings.beginGroup("ImageIntersect");
+	settings.setValue("referenceRange", ui.intersect_referenceRangeBox->currentIndex());
+	settings.setValue("originalRange", ui.intersect_originalRangeBox->currentIndex());
+	settings.setValue("thresholdRatio", ui.intersect_thresholdBox->value());
+	settings.setValue("maskSampleSize", ui.intersect_maskSampleBox->value());
+	settings.setValue("useEngine", ui.intersect_useEngineCheckBox->isChecked());
+	settings.endGroup();
+
+	// 无人值守页面设置（任务设置、投影带、节点开关）
+	settings.beginGroup("Unattended");
+	settings.setValue("autoZone", ui.unattended_autoZoneCheckBox->isChecked());
+	settings.setValue("projType", ui.unattended_projTypeBox->currentIndex());
+	settings.setValue("bandMode", ui.unattended_bandModeBox->currentIndex());
+	settings.setValue("withZone", ui.unattended_withZoneBox->currentIndex());
+	settings.setValue("deleteIntermediate", ui.unattended_deleteIntermediateCheckBox->isChecked());
+	// 已废弃的任务策略项：未匹配影像固定终止任务、超时固定120分钟、已有成果固定重新纠正，清理历史键
+	settings.remove("unmatchedPolicy");
+	settings.remove("modelTimeout");
+	settings.remove("reOrthoExisting");
+	settings.setValue("flowPyramid", ui.unattended_flowPyramidCheckBox->isChecked());
+	settings.setValue("flowTiePointMatch", ui.unattended_flowTiePointMatchCheckBox->isChecked());
+	settings.setValue("flowControlPointMatch", ui.unattended_flowControlPointMatchCheckBox->isChecked());
+	settings.setValue("flowFreeNetAdjust", ui.unattended_flowFreeNetAdjustCheckBox->isChecked());
+	settings.setValue("flowControlNetAdjust", ui.unattended_flowControlNetAdjustCheckBox->isChecked());
+	settings.setValue("flowOrtho", ui.unattended_flowOrthoCheckBox->isChecked());
+	settings.setValue("flowFusion", ui.unattended_flowFusionCheckBox->isChecked());
+	settings.setValue("flowTrueColor", ui.unattended_flowTrueColorCheckBox->isChecked());
+	settings.setValue("flowDodging", ui.unattended_flowDodgingCheckBox->isChecked());
+	settings.setValue("flowMosaic", ui.unattended_flowMosaicCheckBox->isChecked());
+	settings.setValue("flowSmartMosaic", ui.unattended_flowSmartMosaicCheckBox->isChecked());
+	settings.endGroup();
+
+	// 星源分辨率配置写回 CSV（独立文件，不走 ini）
+	saveUnattendedResolutionTable();
+
+	settings.sync();
 }
+
+////自动化流程一（旧代码，暂保留注释）
+//settings.beginGroup("LabelStates");
+//// 保存启用/禁用状态
+//for (int i = 74; i <= 83; ++i) {
+//    QLabel* label = findChild<QLabel*>(QString("label_%1").arg(i));
+//    if (label) {
+//        settings.setValue(QString("label%1_enabled").arg(i), label->isEnabled());
+//        settings.setValue(QString("label%1_text").arg(i), label->text());
+//        settings.setValue(QString("label%1_stylesheet").arg(i), label->styleSheet());
+//    }
+//}
+//settings.endGroup();
 
 void SystemConfig::loadSettings()
 {
@@ -1993,27 +2289,144 @@ void SystemConfig::loadSettings()
 	ui.checkBox_28->setChecked(settings.value("checkBox28", false).toBool());
 	settings.endGroup();
 
-	////自动化流程一
-	//settings.beginGroup("LabelStates");
-	//for (int i = 74; i <= 83; ++i) {
-	//	QLabel* label = findChild<QLabel*>(QString("label_%1").arg(i));
-	//	if (label) {
-	//		label->setEnabled(settings.value(QString("label%1_enabled").arg(i), true).toBool());
-	//		label->setText(settings.value(QString("label%1_text").arg(i), "").toString());
-	//		QString styleKey = QString("label%1_stylesheet").arg(i);
-	//		QString defaultStyle = "background-color: rgb(0, 170, 0);";
-	//		label->setStyleSheet(settings.value(styleKey, defaultStyle).toString());
+	// 加载影像求交页面设置（默认值与原有右键配置一致：参考=有效像素范围，原始=外接矩形）
+	settings.beginGroup("ImageIntersect");
+	ImageIntersectConfig intersectConfig;
+	intersectConfig.referenceRange = (settings.value("referenceRange", 1).toInt() == 1)
+		? ImageIntersectConfig::ValidPixels : ImageIntersectConfig::BoundingBox;
+	intersectConfig.originalRange = (settings.value("originalRange", 0).toInt() == 1)
+		? ImageIntersectConfig::ValidPixels : ImageIntersectConfig::BoundingBox;
+	intersectConfig.thresholdRatio = settings.value("thresholdRatio", 0.0).toDouble();
+	intersectConfig.maskSampleSize = settings.value("maskSampleSize", 2048).toInt();
+	ui.intersect_useEngineCheckBox->setChecked(settings.value("useEngine", true).toBool());
+	settings.endGroup();
+	setImageIntersectConfig(intersectConfig);
 
-	//		if (label->text() == QString::fromLocal8Bit("影像镶嵌")){
-	//			m_flagMosaic = false;
-	//		}
-	//		else {
-	//			m_flagMosaic = true;
-	//		}
-	//	}
-	//}
-	//settings.endGroup();
+	// 加载无人值守页面设置（任务策略、投影带、节点开关）
+	settings.beginGroup("Unattended");
+	ui.unattended_autoZoneCheckBox->setChecked(settings.value("autoZone", false).toBool());
+	ui.unattended_projTypeBox->setCurrentIndex(settings.value("projType", 0).toInt());
+	ui.unattended_bandModeBox->setCurrentIndex(settings.value("bandMode", 0).toInt());
+	ui.unattended_withZoneBox->setCurrentIndex(settings.value("withZone", 0).toInt());
+	ui.unattended_deleteIntermediateCheckBox->setChecked(settings.value("deleteIntermediate", false).toBool());
+	ui.unattended_flowPyramidCheckBox->setChecked(settings.value("flowPyramid", true).toBool());
+	ui.unattended_flowTiePointMatchCheckBox->setChecked(settings.value("flowTiePointMatch", true).toBool());
+	ui.unattended_flowControlPointMatchCheckBox->setChecked(settings.value("flowControlPointMatch", true).toBool());
+	ui.unattended_flowFreeNetAdjustCheckBox->setChecked(settings.value("flowFreeNetAdjust", true).toBool());
+	ui.unattended_flowControlNetAdjustCheckBox->setChecked(settings.value("flowControlNetAdjust", true).toBool());
+	ui.unattended_flowOrthoCheckBox->setChecked(settings.value("flowOrtho", true).toBool());
+	ui.unattended_flowFusionCheckBox->setChecked(settings.value("flowFusion", true).toBool());
+	ui.unattended_flowTrueColorCheckBox->setChecked(settings.value("flowTrueColor", true).toBool());
+	ui.unattended_flowDodgingCheckBox->setChecked(settings.value("flowDodging", true).toBool());
+	ui.unattended_flowMosaicCheckBox->setChecked(settings.value("flowMosaic", true).toBool());
+	ui.unattended_flowSmartMosaicCheckBox->setChecked(settings.value("flowSmartMosaic", false).toBool());
+	settings.endGroup();
 
+	// autoZone 勾选态驱动 3 个下拉与 1 个 label 的使能
+	bool autoZoneOn = ui.unattended_autoZoneCheckBox->isChecked();
+	ui.unattended_projTypeLabel->setEnabled(autoZoneOn);
+	ui.unattended_bandModeLabel->setEnabled(autoZoneOn);
+	ui.unattended_withZoneLabel->setEnabled(autoZoneOn);
+	ui.unattended_projTypeBox->setEnabled(autoZoneOn);
+	ui.unattended_bandModeBox->setEnabled(autoZoneOn);
+	ui.unattended_withZoneBox->setEnabled(autoZoneOn);
+
+	// 星源分辨率配置表：从 CSV 重新载入
+	loadUnattendedResolutionTable();
+}
+
+// ==================== 无人值守：星源分辨率配置表 ====================
+
+// 分辨率配置 CSV 路径（与 IMAGEPS::writeUnattendedOrthoSettings 读取的是同一个文件）
+QString SystemConfig::unattendedResolutionCsvPath() const
+{
+	return QString::fromLocal8Bit("../bin/config/SrcDataParseGeoXMLConfig/UnattendedResolution.csv");
+}
+
+// 表格基础外观：隐藏行号、3 列自适应、单元格可直接编辑
+void SystemConfig::initUnattendedResolutionTable()
+{
+	ui.unattended_resolutionTable->setColumnCount(3);
+	ui.unattended_resolutionTable->verticalHeader()->setVisible(false);
+	ui.unattended_resolutionTable->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+	ui.unattended_resolutionTable->setAlternatingRowColors(true);
+}
+
+// 读取 CSV：每行 '星源', '多光谱分辨率', '全色分辨率'，去掉引号，星源统一大写
+void SystemConfig::loadUnattendedResolutionTable()
+{
+	ui.unattended_resolutionTable->setRowCount(0);
+
+	QFile file(unattendedResolutionCsvPath());
+	if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+		qWarning() << "无法打开星源分辨率配置文件:" << unattendedResolutionCsvPath();
+		return;
+	}
+
+	QTextStream in(&file);
+	in.setCodec("UTF-8");
+	while (!in.atEnd()) {
+		const QString line = in.readLine().trimmed();
+		if (line.isEmpty() || line.startsWith('#') || line.startsWith("//"))
+			continue;
+
+		QStringList fields = line.split(',');
+		if (fields.size() < 3)
+			continue;
+
+		QString satType = fields.at(0);
+		satType.remove('\'').remove('"');
+		satType = satType.trimmed().toUpper();
+		if (satType.isEmpty())
+			continue;
+
+		QString msText = fields.at(1);
+		msText.remove('\'').remove('"');
+		QString panText = fields.at(2);
+		panText.remove('\'').remove('"');
+
+		const int row = ui.unattended_resolutionTable->rowCount();
+		ui.unattended_resolutionTable->insertRow(row);
+		ui.unattended_resolutionTable->setItem(row, 0, new QTableWidgetItem(satType));
+		ui.unattended_resolutionTable->setItem(row, 1, new QTableWidgetItem(msText.trimmed()));
+		ui.unattended_resolutionTable->setItem(row, 2, new QTableWidgetItem(panText.trimmed()));
+	}
+	file.close();
+}
+
+// 表格写回 CSV：星源为空或分辨率非正数的行忽略，格式与原有文件保持一致（'类型', '多光谱', '全色'）
+bool SystemConfig::saveUnattendedResolutionTable()
+{
+	QStringList lines;
+	for (int row = 0; row < ui.unattended_resolutionTable->rowCount(); ++row) {
+		const QTableWidgetItem* typeItem = ui.unattended_resolutionTable->item(row, 0);
+		const QTableWidgetItem* msItem = ui.unattended_resolutionTable->item(row, 1);
+		const QTableWidgetItem* panItem = ui.unattended_resolutionTable->item(row, 2);
+		if (!typeItem || !msItem || !panItem)
+			continue;
+
+		const QString satType = typeItem->text().trimmed().toUpper();
+		const QString msText = msItem->text().trimmed();
+		const QString panText = panItem->text().trimmed();
+		bool okMs = false;
+		bool okPan = false;
+		if (satType.isEmpty() || msText.toDouble(&okMs) <= 0 || panText.toDouble(&okPan) <= 0 || !okMs || !okPan)
+			continue;
+
+		lines << QStringLiteral("'%1', '%2', '%3'").arg(satType, msText, panText);
+	}
+
+	QFile file(unattendedResolutionCsvPath());
+	if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+		qWarning() << "无法写入星源分辨率配置文件:" << unattendedResolutionCsvPath();
+		return false;
+	}
+	QTextStream out(&file);
+	out.setCodec("UTF-8");
+	// 与原文件保持一致：CRLF 换行、末尾不带多余空行
+	out << lines.join(QStringLiteral("\r\n"));
+	file.close();
+	return true;
 }
 
 //////////////////////////////
@@ -2062,374 +2475,6 @@ int SystemConfig::showFunctionAndWait(const QString& functionName)
 
 	return this->exec(); // 返回用户操作结果 
 }
-
-///**
-// * @brief 影像金字塔创建
-// */
-//void SystemConfig::acceptModule(QString title, QStringList filenamelist)
-//{
-//	if (!tryLockFunction(ModelMutex, QString::fromLocal8Bit("已有金字塔创建"))) {
-//		return;
-//	}
-//	setProjectdir();
-//	if (title == QString::fromLocal8Bit("金字塔创建"))
-//	{
-//		logEdit->append(QString::fromLocal8Bit("****影像金字塔创建****"));
-//
-//		// 初始化任务队列
-//		m_taskQueue.clear();
-//		m_runningProcesses.store(0);
-//		m_completedTasks.store(0);
-//		m_startTime = QDateTime::currentDateTime();
-//		m_totalTasks = 0;
-//
-//		QString format = ui.pyramidCreate_samplingWayBox->currentText();
-//		int skipCount = 0; // 记录跳过的文件数量
-//		//QString imagePath = QFileDialog::getOpenFileName(this, QString::fromLocal8Bit("选择影像数据"), "../bin/runTestData", tr("TIF Image(*.tif);;TIFF Image(*.tiff);;ERDAS Image(*.img)"));
-//		if (filenamelist.isEmpty())
-//		{
-//			QMessageBox::critical(
-//				this,
-//				QString::fromLocal8Bit("错误"),
-//				QString::fromLocal8Bit("金字塔创建数据为空！"),
-//				QMessageBox::Cancel  
-//			);
-//			emit FunctionAbnormalExit(QString::fromLocal8Bit("金字塔创建"));
-//			ModelMutex.unlock();
-//			return;
-//		}
-//
-//		for (auto filename : filenamelist)
-//		{
-//			QFileInfo fileInfo(filename);
-//
-//			QString baseName = fileInfo.fileName();
-//			QString suffix = fileInfo.suffix().toLower();
-//			QDir dir(fileInfo.absolutePath());
-//
-//			// 检查是否已存在金字塔文件（原文件或同名.TIL/.til文件）
-//			bool pyramidExists = false;
-//
-//			// 1. 首先检查原文件的金字塔文件 
-//			QStringList existingFiles = dir.entryList(
-//				{ baseName + ".ovr", baseName + ".OVR",
-//				 baseName + ".rrd", baseName + ".RRD" },
-//				QDir::Files);
-//
-//			if (!existingFiles.isEmpty()) {
-//				pyramidExists = true;
-//			}
-//
-//			// 2. 如果原文件是.tif/.tiff，检查同名.til文件的金字塔文件 
-//			if (!pyramidExists && (suffix == "tif" || suffix == "tiff")) {
-//				QString tilBaseName = baseName + ".til";
-//				QString tilBaseNameUpper = baseName + ".TIL";
-//
-//				// 检查.til文件是否存在
-//				if (dir.exists(tilBaseName) || dir.exists(tilBaseNameUpper)) {
-//					// 检查.til文件的金字塔文件
-//					QStringList tilPyramidFiles = dir.entryList(
-//						{ tilBaseName + ".ovr", tilBaseName + ".OVR",
-//						 tilBaseName + ".rrd", tilBaseName + ".RRD" },
-//						QDir::Files);
-//					QStringList TILPyramidFiles = dir.entryList(
-//						{ tilBaseNameUpper + ".ovr", tilBaseNameUpper + ".OVR",
-//						 tilBaseNameUpper + ".rrd", tilBaseNameUpper + ".RRD" },
-//						QDir::Files);
-//
-//					if (!tilPyramidFiles.isEmpty() || !tilPyramidFiles.isEmpty()) {
-//						pyramidExists = true;
-//					}
-//				}
-//			}
-//
-//			// 3. 如果金字塔已存在则跳过
-//			if (pyramidExists) {
-//				skipCount++;
-//				continue;
-//			}
-//
-//			// 创建 QDomDocument
-//			QDomDocument doc;
-//
-//			// 添加 XML 声明
-//			QDomProcessingInstruction instruction = doc.createProcessingInstruction("xml", "version=\"1.0\" encoding=\"UTF-8\"");
-//			doc.appendChild(instruction);
-//
-//			// 创建根节点 <CreatePyramid>
-//			QDomElement root = doc.createElement("CreatePyramid");
-//			root.setAttribute("version", "1.0");
-//			doc.appendChild(root);
-//
-//			// 创建 <InputImageFilePath> 子节点
-//			QDomElement inputImagePath = doc.createElement("InputImageFilePath");
-//			inputImagePath.setAttribute("type", "string");
-//			QDomText inputImagePathText = doc.createTextNode(filename);
-//			inputImagePath.appendChild(inputImagePathText);
-//			root.appendChild(inputImagePath);
-//
-//			// 创建 <resampleMethod> 子节点
-//			QDomElement resampleMethod = doc.createElement("resampleMethod");
-//			resampleMethod.setAttribute("type", "string");
-//			QDomText resampleMethodText = doc.createTextNode(format);
-//			resampleMethod.appendChild(resampleMethodText);
-//			root.appendChild(resampleMethod);
-//
-//			// 写入文件
-//			QString xmlPath = projectdir + QString::fromLocal8Bit("imageHandleBusinessConfig/") + fileInfo.completeBaseName() + QString::fromLocal8Bit(".xml");
-//
-//			QFile file(xmlPath);
-//			if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
-//				emit FunctionAbnormalExit(QString::fromLocal8Bit("金字塔创建"));
-//				ModelMutex.unlock();
-//				return;
-//			}
-//
-//			QTextStream out(&file);
-//			out.setCodec("UTF-8");
-//			out << doc.toString(4);  // 4 表示缩进 4 个空格，使 XML 可读性更好
-//			file.close();
-//
-//			// 添加到任务队列 
-//			TaskInfo task;
-//			task.taskFilePath = xmlPath;
-//			//task.operatorName = m_imagePS->appDirPath + QString::fromLocal8Bit("/Software/DsmMatch_64/PSCreatePyramidCmd.exe");
-//#ifdef Q_OS_LINUX 
-//			task.operatorName = QDir(m_imagePS->appDirPath).filePath(QString::fromLocal8Bit("linux64/PSCreatePyramidCmd.x"));
-//#else
-//			task.operatorName = QDir(m_imagePS->appDirPath).filePath(QString::fromLocal8Bit("Software/DsmMatch_64/PSCreatePyramidCmd.exe"));
-//#endif
-//			task.outfilename = projectdir + "imageHandleBusinessConfig/" + fileInfo.completeBaseName() + QString::fromLocal8Bit(".ovr");
-//			m_taskQueue.enqueue(task);
-//			m_totalTasks++;
-//		}
-//
-//		if (skipCount > 0) {
-//			logEdit->append(QString::fromLocal8Bit("检测到%1个影像已存在金字塔，已跳过").arg(skipCount));
-//		}
-//		if (m_taskQueue.empty())
-//		{
-//			ModelMutex.unlock();
-//			emit CreatepyramidFinished();
-//
-//			return;
-//		}
-//		// 记录开始时间 
-//		logEdit->append(QString::fromLocal8Bit("****开始时间：") + m_startTime.toString(QString::fromLocal8Bit("hh时mm分ss秒")));
-//		// 开始处理任务 
-//		startNextTasks(QString::fromLocal8Bit("****金字塔创建"), true);
-//	}
-//}
-
-//bool SystemConfig::addWeakTextureNode(const QString& xmlFilePath, bool WeakTexturePS)
-//{
-//	// 打开并读取XML文件
-//	QFile file(xmlFilePath);
-//	if (!file.open(QIODevice::ReadWrite | QIODevice::Text)) {
-//		qDebug() << u8"无法打开文件:" << xmlFilePath;
-//		return false;
-//	}
-//
-//	// 加载XML文档 
-//	QDomDocument doc;
-//	QString errorMsg;
-//	int errorLine, errorColumn;
-//	if (!doc.setContent(&file, false, &errorMsg, &errorLine, &errorColumn)) {
-//		qDebug() << u8"XML解析错误:" << errorMsg
-//			<< "at line" << errorLine << ", column" << errorColumn;
-//		file.close();
-//		return false;
-//	}
-//
-//	QDomNodeList weakTextureList = doc.elementsByTagName("WeakTexture");
-//	if (!weakTextureList.isEmpty()) {
-//		qDebug() << u8"WeakTexture节点已存在";
-//		file.close();
-//		return true;
-//	}
-//
-//	// 查找SingleModelMatch节点
-//	QDomNodeList singleModelMatchList = doc.elementsByTagName("SingleModelMatch");
-//	if (singleModelMatchList.isEmpty()) {
-//		qDebug() << u8"未找到SingleModelMatch节点";
-//		file.close();
-//		return false;
-//	}
-//
-//	QDomElement singleModelMatch = singleModelMatchList.at(0).toElement();
-//
-//	// 创建WeakTexture节点 
-//	QDomElement weakTexture = doc.createElement("WeakTexture");
-//	weakTexture.setAttribute("type", "bool");
-//	QDomText text = doc.createTextNode(QVariant(WeakTexturePS).toString());
-//	weakTexture.appendChild(text);
-//
-//	// 在SingleModelMatch后插入新节点 
-//	singleModelMatch.parentNode().insertAfter(weakTexture, singleModelMatch);
-//
-//	// 回写文件
-//	file.resize(0);  // 清空原文件内容 
-//	QTextStream out(&file);
-//	out.setCodec("UTF-8");
-//	doc.save(out, 4); // 缩进为4个空格
-//	file.close();
-//
-//	//qDebug() << u8"成功添加WeakTexture节点到" << xmlFilePath;
-//	return true;
-//}
-
-//bool SystemConfig::addWeakTextureNode(const QString& xmlFilePath, bool WeakTexturePS)
-//{
-//	// 打开并读取XML文件
-//	QFile file(xmlFilePath);
-//	if (!file.open(QIODevice::ReadWrite | QIODevice::Text)) {
-//		qDebug() << u8"无法打开文件:" << xmlFilePath;
-//		return false;
-//	}
-//
-//	// 加载XML文档 
-//	QDomDocument doc;
-//	QString errorMsg;
-//	int errorLine, errorColumn;
-//	if (!doc.setContent(&file, false, &errorMsg, &errorLine, &errorColumn)) {
-//		qDebug() << u8"XML解析错误:" << errorMsg
-//			<< "at line" << errorLine << ", column" << errorColumn;
-//		file.close();
-//		return false;
-//	}
-//
-//	QDomNodeList weakTextureList = doc.elementsByTagName("MatchGcp");
-//	if (!weakTextureList.isEmpty()) {
-//		qDebug() << u8"MatchGcp节点已存在";
-//		file.close();
-//		return true;
-//	}
-//
-//	// 查找WeakTexture节点
-//	QDomNodeList singleModelMatchList = doc.elementsByTagName("WeakTexture");
-//	if (singleModelMatchList.isEmpty()) {
-//		qDebug() << u8"未找到WeakTexture节点";
-//		file.close();
-//		return false;
-//	}
-//
-//	QDomElement WeakTexture = singleModelMatchList.at(0).toElement();
-//
-//	// 创建MatchGcp节点 
-//	QDomElement MatchGcp = doc.createElement("MatchGcp");
-//	MatchGcp.setAttribute("type", "bool");
-//	QDomText text = doc.createTextNode(QVariant(WeakTexturePS).toString());
-//	MatchGcp.appendChild(text);
-//
-//	// 在WeakTexture后插入新节点 
-//	WeakTexture.parentNode().insertAfter(MatchGcp, WeakTexture);
-//
-//	// 回写文件
-//	file.resize(0);  // 清空原文件内容 
-//	QTextStream out(&file);
-//	out.setCodec("UTF-8");
-//	doc.save(out, 4); // 缩进为4个空格
-//	file.close();
-//
-//	//qDebug() << u8"成功添加MatchGcp节点到" << xmlFilePath;
-//	return true;
-//}
-//
-//bool SystemConfig::addWeakTextureNode(const QString& xmlFilePath,
-//	bool WeakTexturePS,
-//	const QStringList& DEMReferencefilename,
-//	const QStringList& DOMReferencefilename)
-//{
-//	// 打开并读取XML文件 
-//	QFile file(xmlFilePath);
-//	if (!file.open(QIODevice::ReadWrite | QIODevice::Text)) {
-//		qDebug() << u8"无法打开文件:" << xmlFilePath;
-//		return false;
-//	}
-//
-//	// 加载XML文档 
-//	QDomDocument doc;
-//	QString errorMsg;
-//	int errorLine, errorColumn;
-//	if (!doc.setContent(&file, false, &errorMsg, &errorLine, &errorColumn)) {
-//		qDebug() << u8"XML解析错误:" << errorMsg
-//			<< "at line" << errorLine << ", column" << errorColumn;
-//		file.close();
-//		return false;
-//	}
-//
-//	// 检查并添加DEM/DOM节点 
-//	QDomNodeList gridFilterList = doc.elementsByTagName("GridFilterSize");
-//	if (!gridFilterList.isEmpty()) {
-//		QDomElement gridFilter = gridFilterList.at(0).toElement();
-//
-//		// 检查是否已存在DEM节点
-//		QDomNodeList demList = doc.elementsByTagName("DEM");
-//		if (demList.isEmpty() && !DEMReferencefilename.isEmpty()) {
-//			// 创建DEM节点 
-//			QDomElement demElement = doc.createElement("DEM");
-//			for (const QString& demPath : DEMReferencefilename) {
-//				QDomElement pathElement = doc.createElement("Path");
-//				QDomText text = doc.createTextNode(demPath);
-//				pathElement.appendChild(text);
-//				demElement.appendChild(pathElement);
-//			}
-//			gridFilter.parentNode().insertAfter(demElement, gridFilter);
-//		}
-//
-//		// 检查是否已存在DOM节点
-//		QDomNodeList domList = doc.elementsByTagName("DOM");
-//		if (domList.isEmpty() && !DOMReferencefilename.isEmpty()) {
-//			// 创建DOM节点 
-//			QDomElement domElement = doc.createElement("DOM");
-//			for (const QString& domPath : DOMReferencefilename) {
-//				QDomElement pathElement = doc.createElement("Path");
-//				QDomText text = doc.createTextNode(domPath);
-//				pathElement.appendChild(text);
-//				domElement.appendChild(pathElement);
-//			}
-//
-//			// 插入到DEM节点之后（如果DEM存在）或GridFilterSize之后
-//			QDomNode refNode = demList.isEmpty() ? gridFilter : demList.at(0);
-//			refNode.parentNode().insertAfter(domElement, refNode);
-//		}
-//	}
-//
-//	// 保留原有WeakTexture节点处理逻辑 
-//	QDomNodeList weakTextureList = doc.elementsByTagName("MatchGcp");
-//	if (!weakTextureList.isEmpty()) {
-//		qDebug() << u8"MatchGcp节点已存在";
-//		file.close();
-//		return true;
-//	}
-//
-//	QDomNodeList singleModelMatchList = doc.elementsByTagName("WeakTexture");
-//	if (singleModelMatchList.isEmpty()) {
-//		qDebug() << u8"未找到WeakTexture节点";
-//		file.close();
-//		return false;
-//	}
-//
-//	QDomElement WeakTexture = singleModelMatchList.at(0).toElement();
-//
-//	// 创建MatchGcp节点 
-//	QDomElement MatchGcp = doc.createElement("MatchGcp");
-//	MatchGcp.setAttribute("type", "bool");
-//	QDomText text = doc.createTextNode(QVariant(WeakTexturePS).toString());
-//	MatchGcp.appendChild(text);
-//
-//	// 在WeakTexture后插入新节点 
-//	WeakTexture.parentNode().insertAfter(MatchGcp, WeakTexture);
-//
-//	// 回写文件
-//	file.resize(0);  // 清空原文件内容 
-//	QTextStream out(&file);
-//	out.setCodec("UTF-8");
-//	doc.save(out, 4); // 缩进为4个空格
-//	file.close();
-//
-//	return true;
-//}
 
 bool SystemConfig::addWeakTextureNode(const QString& xmlFilePath, bool WeakTexturePS, const QStringList& DOMReferencefilename)
 {
@@ -2528,7 +2573,7 @@ void SystemConfig::acceptModule(QString title, QStringList filenamelist)
 		//PROJECT_LOG_WARNING(m_imagePS->CurrentConfig, QString::fromLocal8Bit("已有金字塔创建任务,请稍候."), "SystemConfig.cpp", 2091);
 		return;
 	}
-	if (!m_imagePS->getWorkProcessflag()) {
+	if (!m_imagePS->getWorkProcessflag() && !m_unattendedMode) {
 		// 使用封装后的函数显示界面并等待用户确认 
 		int result = showFunctionAndWait(QString::fromLocal8Bit("金字塔创建"));
 
@@ -2555,12 +2600,14 @@ void SystemConfig::acceptModule(QString title, QStringList filenamelist)
 
 		if (filenamelist.isEmpty())
 		{
-			QMessageBox::critical(
-				this,
-				QString::fromLocal8Bit("错误"),
-				QString::fromLocal8Bit("金字塔创建输入数据为空！"),
-				QMessageBox::Cancel
-			);
+			if (!m_unattendedMode) {
+				QMessageBox::critical(
+					this,
+					QString::fromLocal8Bit("错误"),
+					QString::fromLocal8Bit("金字塔创建输入数据为空！"),
+					QMessageBox::Cancel
+				);
+			}
 			PROJECT_LOG_ERROR(m_imagePS->CurrentConfig, QString::fromLocal8Bit("金字塔创建输入数据为空!"));
 			emit FunctionAbnormalExit(QString::fromLocal8Bit("金字塔创建输入数据为空!"));
 			ModelMutex.unlock();
@@ -2868,7 +2915,7 @@ void SystemConfig::connectPointsMatch(QStringList DEMReferencefilename, QStringL
 	//QDir dir(exeDir);
 	//QString tmpPathdir = dir.absolutePath();
 
-	//QDomText DEMText = doc.createTextNode(tmpPathdir + "\\Software\\etc\\globaldem\\globaldem.tif");
+	//QDomText DEMText = doc.createTextNode(tmpPathdir + "\\Software\\etc\\globaldem\\globaldem.jp2");
 	//DEM.appendChild(DEMText);
 	//Parameters.appendChild(DEM);
 	if (MatchGcpPS) {
@@ -2898,7 +2945,7 @@ void SystemConfig::connectPointsMatch(QStringList DEMReferencefilename, QStringL
 		// 从配置文件中读取DEM路径 
 		QString demConfigPath = QString::fromLocal8Bit("../bin/config/projectPathConfig/globaldemORinputdem.txt");   // 配置文件路径 
 
-	//QString demFilePath = tmpPathdir + "/Software/etc/globaldem/globaldem.tif";   // 默认路径 
+	//QString demFilePath = tmpPathdir + "/Software/etc/globaldem/globaldem.jp2";   // 默认路径 
 
 	//// 尝试从配置文件读取 
 	//QFile demConfigFile(demConfigPath);
@@ -2929,11 +2976,11 @@ void SystemConfig::connectPointsMatch(QStringList DEMReferencefilename, QStringL
 				QDir dir(exeDir);
 				QString tmpPath = dir.absolutePath();
 #ifdef Q_OS_LINUX 
-				QDomText DEMText = doc.createTextNode(tmpPath + "/linux64/etc/globaldem/globaldem.tif");
+				QDomText DEMText = doc.createTextNode(tmpPath + "/linux64/etc/globaldem/globaldem.jp2");
 #else
-				QDomText DEMText = doc.createTextNode(tmpPath + "/Software/etc/globaldem/globaldem.tif");
+				QDomText DEMText = doc.createTextNode(tmpPath + "/Software/etc/globaldem/globaldem.jp2");
 #endif
-				//QDomText DEMText = doc.createTextNode(tmpPath + "/Software/etc/globaldem/globaldem.tif");
+				//QDomText DEMText = doc.createTextNode(tmpPath + "/Software/etc/globaldem/globaldem.jp2");
 				DEM.appendChild(DEMText);
 				Parameters.appendChild(DEM);
 			}
@@ -2946,11 +2993,11 @@ void SystemConfig::connectPointsMatch(QStringList DEMReferencefilename, QStringL
 			QDir dir(exeDir);
 			QString tmpPath = dir.absolutePath();
 #ifdef Q_OS_LINUX 
-			QDomText DEMText = doc.createTextNode(tmpPath + "/linux64/etc/globaldem/globaldem.tif");
+			QDomText DEMText = doc.createTextNode(tmpPath + "/linux64/etc/globaldem/globaldem.jp2");
 #else
-			QDomText DEMText = doc.createTextNode(tmpPath + "/Software/etc/globaldem/globaldem.tif");
+			QDomText DEMText = doc.createTextNode(tmpPath + "/Software/etc/globaldem/globaldem.jp2");
 #endif
-			//QDomText DEMText = doc.createTextNode(tmpPath + "/Software/etc/globaldem/globaldem.tif");
+			//QDomText DEMText = doc.createTextNode(tmpPath + "/Software/etc/globaldem/globaldem.jp2");
 			DEM.appendChild(DEMText);
 			Parameters.appendChild(DEM);
 		}
@@ -3045,6 +3092,11 @@ void SystemConfig::connectPointsMatch(QStringList DEMReferencefilename, QStringL
 	// 2. 进程结束时自动显示 
 	connect(process1, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
 		[=](int exitCode, QProcess::ExitStatus status) {
+		reportLogErrorsIfAny(QFileInfo(xmlPath).absolutePath() + "/" + QFileInfo(xmlPath).completeBaseName() + ".log",
+			QString::fromLocal8Bit("连接点匹配"),
+			QString::fromLocal8Bit("任务单生成"),
+			operatorDisplayNameFromPath(authCmd));
+
 		logEdit->append(QString::fromLocal8Bit("****生成连接点任务单完成！"));
 		PROJECT_LOG_INFO(m_imagePS->CurrentConfig, QString::fromLocal8Bit("生成连接点任务单完成！,开始获取模型数量,创建连接点匹配任务队列"));
 		process1->deleteLater(); // 安全释放内存
@@ -3193,7 +3245,7 @@ void SystemConfig::IntersectCmd(QStringList Referencefilename, QStringList Satel
 
 		// 创建 <OutputFilePath> 子节点 
 		QDomElement OutputFilePath = doc.createElement("OutputFilePath");
-		QDomText OutputFilePathText = doc.createTextNode(projectdir + "/" + OutputPath  + "/TargetFile" + QString::number(index) + QString::fromLocal8Bit("_") + str + ".txt");
+		QDomText OutputFilePathText = doc.createTextNode(PublicFunctions::buildImageOutputPath(projectdir + OutputPath, data, QString::fromLocal8Bit("_") + str, "txt"));
 		OutputFilePath.appendChild(OutputFilePathText);
 		root.appendChild(OutputFilePath);
 
@@ -3230,7 +3282,7 @@ void SystemConfig::IntersectCmd(QStringList Referencefilename, QStringList Satel
 #else
 		task.operatorName = QDir(m_imagePS->appDirPath).filePath(QString::fromLocal8Bit("Software/DsmMatch_64/PSIntersectCmd.exe"));
 #endif
-		task.outfilename = projectdir + OutputPath + "/" + "TargetFile" + QString::number(index) + QString::fromLocal8Bit("_") + str + ".txt";
+		task.outfilename = PublicFunctions::buildImageOutputPath(projectdir + OutputPath, data, QString::fromLocal8Bit("_") + str, "txt");
 		m_totalTasks++;
 		m_taskQueue.enqueue(task);
 
@@ -3346,7 +3398,7 @@ void SystemConfig::colIntersectCmd(QStringList DOMReferencefilename, QStringList
 #else
 		task.operatorName = QDir(m_imagePS->appDirPath).filePath(QString::fromLocal8Bit("Software/DsmMatch_64/PSIntersectCmd.exe"));
 #endif
-		task.outfilename = projectdir + OutputPath + "/" + fileinfo.completeBaseName() + QString::fromLocal8Bit("_DEM") + ".txt";
+		task.outfilename = projectdir + OutputPath + "/" + fileinfo.completeBaseName() + QString::fromLocal8Bit("_DOM") + ".txt";
 		m_totalTasks++;
 		m_taskQueue.enqueue(task);
 	}
@@ -3426,49 +3478,239 @@ void SystemConfig::colIntersectCmd(QStringList DOMReferencefilename, QStringList
 }
 
 bool SystemConfig::readAndValidatePathsFile(const QString& filePath, QStringList& paths) {
-	QFile file(filePath);
-	if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
-		//qDebug() << u8"无法打开文件:" << filePath;
+	QStringList lines;
+	if (!ImageIntersectEngine::readPathListFile(filePath, lines)) {
 		PROJECT_LOG_ERROR(m_imagePS->CurrentConfig, QString::fromLocal8Bit("求交成果文件解析失败") + filePath);
 		return false;
 	}
 
-	QTextStream in(&file);
-	QString firstLine = in.readLine().trimmed();
-
-	// 检查第一行是否为0或空 
-	if (firstLine.isEmpty() || firstLine == "0") {
-		file.close();
+	if (lines.isEmpty()) {
+		paths.clear();
 		return false;
 	}
 
-	// 第一行为路径数量
-	bool ok;
-	int pathCount = firstLine.toInt(&ok);
+	bool ok = false;
+	const int pathCount = lines.first().trimmed().toInt(&ok);
 	if (!ok || pathCount <= 0) {
-		file.close();
+		paths.clear();
 		return false;
 	}
 
-	// 读取后续路径行 
-	paths.clear();
-	for (int i = 0; i < pathCount; ++i) {
-		QString path = in.readLine().trimmed();
-		if (!path.isEmpty()) {
-			paths.append(path);
-		}
-	}
-
-	file.close();
-
-	// 验证读取到的路径数量是否匹配 
+	paths = lines.mid(1);
 	if (paths.size() != pathCount) {
-		//qDebug() << u8"文件" << filePath << u8"中的路径数量不匹配，声明为" << pathCount << u8"实际为" << paths.size();
-		PROJECT_LOG_ERROR(m_imagePS->CurrentConfig, filePath + QString::fromLocal8Bit("中的路径数量不匹配，声明为") + QString::number(pathCount) + QString::fromLocal8Bit("实际为:") + paths.size());
+		PROJECT_LOG_ERROR(m_imagePS->CurrentConfig, filePath + QString::fromLocal8Bit("中的路径数量不匹配，声明为") + QString::number(pathCount) + QString::fromLocal8Bit("实际为:") + QString::number(paths.size()));
+		paths.clear();
 		return false;
 	}
 
 	return true;
+}
+
+bool SystemConfig::prepareIntersectionResults(const QStringList& originals,
+	const QStringList& references,
+	const QString& referenceType,
+	const QString& outputDir,
+	bool indexedNaming,
+	QMap<QString, QStringList>& resultMap,
+	const QString& moduleName)
+{
+	const bool isDom = referenceType.compare("DOM", Qt::CaseInsensitive) == 0;
+	resultMap.clear();
+	return prepareIntersectionResultsInternal(originals,
+		isDom ? references : QStringList(),
+		isDom ? QStringList() : references,
+		outputDir, indexedNaming, &resultMap, moduleName);
+}
+
+bool SystemConfig::prepareIntersectionResults(const QStringList& originals,
+	const QStringList& domReferences,
+	const QStringList& demReferences,
+	const QString& outputDir,
+	bool indexedNaming,
+	const QString& moduleName)
+{
+	return prepareIntersectionResultsInternal(originals, domReferences, demReferences,
+		outputDir, indexedNaming, nullptr, moduleName);
+}
+
+bool SystemConfig::prepareIntersectionResultsInternal(const QStringList& originals,
+	const QStringList& domReferences,
+	const QStringList& demReferences,
+	const QString& outputDir,
+	bool indexedNaming,
+	QMap<QString, QStringList>* singleTypeResultMap,
+	const QString& moduleName)
+{
+	if (singleTypeResultMap) {
+		singleTypeResultMap->clear();
+	}
+
+	const bool hasDom = !domReferences.isEmpty();
+	const bool hasDem = !demReferences.isEmpty();
+	if (originals.isEmpty() || (!hasDom && !hasDem)) {
+		return true;
+	}
+
+	// 合并求交时只识别一个类型标签，日志与进度统一按 DOM+DEM 展示
+	const QString typeLabel = (hasDom && hasDem)
+		? QString::fromLocal8Bit("DOM+DEM")
+		: QString::fromLatin1(hasDom ? "DOM" : "DEM");
+
+	setProjectdir();
+	QElapsedTimer totalTimer;
+	totalTimer.start();
+
+	ImageIntersectConfig config = ImageIntersectConfig::load(projectdir);
+	const qint64 configElapsed = totalTimer.elapsed();
+	ImageIntersectEngine engine(projectdir, config);
+
+	// 求交放到后台线程，主线程只负责刷新进度，避免模块启动时界面卡死
+	struct ProgressState
+	{
+		std::atomic<int> percent{ 0 };
+		QMutex mutex;
+		QString stage;
+		int lastLoggedPercent = -1;
+	};
+	ProgressState progressState;
+
+	struct RunOutcome
+	{
+		bool ok = false;
+		bool writeOk = false;
+		qint64 intersectElapsed = 0;
+		qint64 writeElapsed = 0;
+		QString error;
+	};
+
+	QMap<QString, QStringList> map;
+	QFuture<RunOutcome> future = QtConcurrent::run(
+		[&engine, &map, &progressState, &originals, &domReferences, &demReferences,
+			&outputDir, indexedNaming, hasDom, hasDem]() {
+			RunOutcome outcome;
+			auto progress = [&progressState](int done, int total, const QString& stage) {
+				if (total > 0) {
+					progressState.percent.store(qBound(0, done * 100 / total, 100));
+				}
+				if (!stage.isEmpty()) {
+					QMutexLocker locker(&progressState.mutex);
+					progressState.stage = stage;
+				}
+			};
+			QElapsedTimer timer;
+			timer.start();
+			if (hasDom && hasDem) {
+				// 一次跑完两种类型：只读一遍结果缓存，只写一次结果 json
+				outcome.ok = engine.run(originals, domReferences, demReferences, progress, nullptr);
+			}
+			else if (hasDom) {
+				outcome.ok = engine.ensureIntersections(originals, domReferences, "DOM", map, progress, nullptr);
+			}
+			else {
+				outcome.ok = engine.ensureIntersections(originals, demReferences, "DEM", map, progress, nullptr);
+			}
+			outcome.intersectElapsed = timer.restart();
+			if (outcome.ok) {
+				// 兼容清单涉及逐幅写文件，同样放到后台，避免主界面阻塞
+				if (hasDom) {
+					outcome.writeOk = engine.writeLegacyLists(outputDir, indexedNaming,
+						originals, "DOM", &outcome.error);
+				}
+				if (outcome.writeOk && hasDem) {
+					outcome.writeOk = engine.writeLegacyLists(outputDir, indexedNaming,
+						originals, "DEM", &outcome.error);
+				}
+				outcome.writeElapsed = timer.elapsed();
+			}
+			return outcome;
+		});
+
+	// 计算耗时较长时给出明确的进度反馈；模态进度框同时阻止计算期间的误操作
+	// 阈值取 500ms：复用成果通常几百毫秒内完成，避免进度框一闪而过
+	QScopedPointer<QProgressDialog> progressDialog;
+	const qint64 dialogDelayMs = 500;
+	while (!future.isFinished()) {
+		const int percent = progressState.percent.load();
+		QString stage;
+		{
+			QMutexLocker locker(&progressState.mutex);
+			stage = progressState.stage;
+		}
+
+		if (!progressDialog && m_imagePS && totalTimer.elapsed() >= dialogDelayMs) {
+			progressDialog.reset(new QProgressDialog(
+				QString::fromLocal8Bit("%1 正在准备影像求交...").arg(moduleName),
+				QString(), 0, 100, m_imagePS));
+			progressDialog->setWindowTitle(QString::fromLocal8Bit("影像求交"));
+			progressDialog->setWindowModality(Qt::ApplicationModal);
+			progressDialog->setMinimumDuration(0);
+			progressDialog->setAutoClose(false);
+			progressDialog->setAutoReset(false);
+			progressDialog->setCancelButton(nullptr);
+			progressDialog->setValue(percent);
+			progressDialog->show();
+		}
+		if (progressDialog) {
+			progressDialog->setValue(percent);
+			if (!stage.isEmpty()) {
+				progressDialog->setLabelText(QString::fromLocal8Bit("%1[%2] %3").arg(moduleName).arg(typeLabel).arg(stage));
+			}
+		}
+
+		if (m_imagePS && percent != progressState.lastLoggedPercent && (percent == 0 || percent % 20 == 0 || percent == 100)) {
+			m_imagePS->ui.runLog_Edit->append(
+				QString::fromLocal8Bit("%1[%2] %3 %4%")
+					.arg(moduleName).arg(typeLabel).arg(stage).arg(percent));
+			progressState.lastLoggedPercent = percent;
+		}
+		// 使用 AllEvents 让窗口保持可重绘；重入由模态进度框与 ModelMutex 双重拦截
+		QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+		QThread::msleep(10);
+	}
+	if (progressDialog) {
+		progressDialog->close();
+	}
+	const RunOutcome outcome = future.result();
+	const bool ok = outcome.ok;
+	const qint64 totalElapsed = totalTimer.elapsed();
+
+	if (m_imagePS) {
+		const QString stats = QString::fromLocal8Bit("%1[%2] 求交成果：复用已有 %3 组，新计算 %4 组")
+			.arg(moduleName).arg(typeLabel)
+			.arg(engine.reusedPairCount()).arg(engine.computedPairCount());
+		m_imagePS->ui.runLog_Edit->append(stats);
+		PROJECT_LOG_INFO(m_imagePS->CurrentConfig, stats);
+
+		const QString timing = QString::fromLocal8Bit("%1[%2] 求交耗时：配置 %3ms, 求交 %4ms, 写清单 %5ms, 总计 %6ms")
+			.arg(moduleName).arg(typeLabel)
+			.arg(configElapsed).arg(outcome.intersectElapsed)
+			.arg(outcome.writeElapsed).arg(totalElapsed);
+		m_imagePS->ui.runLog_Edit->append(timing);
+		PROJECT_LOG_INFO(m_imagePS->CurrentConfig, timing);
+	}
+
+	if (!outcome.writeOk) {
+		if (m_imagePS && outcome.ok) {
+			PROJECT_LOG_ERROR(m_imagePS->CurrentConfig,
+				QString::fromLocal8Bit("写求交成果失败: ") + outcome.error);
+		}
+		return false;
+	}
+
+	if (m_imagePS) {
+		PROJECT_LOG_INFO(m_imagePS->CurrentConfig,
+			QString::fromLocal8Bit("%1 求交完成: 原始影像 %2 幅, 参考影像 %3 幅")
+			.arg(moduleName).arg(originals.size())
+			.arg(domReferences.size() + demReferences.size()));
+		for (const QString& warning : engine.warnings()) {
+			PROJECT_LOG_WARNING(m_imagePS->CurrentConfig, warning);
+		}
+	}
+
+	if (singleTypeResultMap) {
+		*singleTypeResultMap = map;
+	}
+	return ok;
 }
 
 QVector<ImageDatacol> SystemConfig::colparallelProcessSatelliteImages(const QStringList& satelliteImagePaths, const QString& precisionCheckDir) {
@@ -3483,8 +3725,14 @@ QVector<ImageDatacol> SystemConfig::colparallelProcessSatelliteImages(const QStr
 
 		QString demFilePath = precisionCheckDir + "/" + baseName + "_DEM.txt";
 		QStringList demPaths;
-		if (!readAndValidatePathsFile(demFilePath, demPaths)) {
-			//return;
+		if (QFile::exists(demFilePath)) {
+			readAndValidatePathsFile(demFilePath, demPaths);
+		}
+
+		// 与参考DEM无交集(或成果文件缺失)时使用全球DEM兜底, 避免任务单 DEM 为空
+		if (demPaths.isEmpty()) {
+			demPaths.append(getGlobalDemFilePath());
+			PROJECT_LOG_WARNING(m_imagePS->CurrentConfig, QString::fromLocal8Bit("控制点匹配: 影像与参考DEM无交集, 使用全球DEM: ") + imagePath);
 		}
 
 		QString satFilePath = precisionCheckDir + "/" + baseName + "_DOM.txt";
@@ -3546,7 +3794,7 @@ void SystemConfig::controlPointsMatch(QStringList DEMReferencefilename,
 		return;
 	}
 
-	if (!m_imagePS->getWorkProcessflag()) {
+	if (!m_imagePS->getWorkProcessflag() && !m_unattendedMode) {
 		// 使用封装后的函数显示界面并等待用户确认 
 		int result = showFunctionAndWait(QString::fromLocal8Bit("影像匹配"));
 
@@ -3557,15 +3805,26 @@ void SystemConfig::controlPointsMatch(QStringList DEMReferencefilename,
 		}
 	}
 
-	QObject::disconnect(this, &SystemConfig::colintersectCmdFinished, nullptr, nullptr);
-
-	// 2. 建立新连接 
-	QObject::connect(this, &SystemConfig::colintersectCmdFinished, this, [this, filteredFiles, &controlPointsPath]() {
-		QObject::disconnect(this, &SystemConfig::colintersectCmdFinished, nullptr, nullptr);
-
+	// DOM 与 DEM 合并成一次求交，避免两次遍历结果缓存
+	if (ui.intersect_useEngineCheckBox->isChecked()) {
+		// 自研引擎：内部同步等待求交完成、txt 已写入，可以立刻进入主匹配
+		prepareIntersectionResults(filteredFiles, DOMReferencefilename, DEMReferencefilename,
+			projectdir + QString::fromLocal8Bit("CtlPointMatch"), false,
+			QString::fromLocal8Bit("控制点匹配"));
 		executeMainMatching(filteredFiles, controlPointsPath);
-	});
-	colIntersectCmd(DOMReferencefilename, DEMReferencefilename, SatelliteImagefilename, QString::fromLocal8Bit("CtlPointMatch"), false);
+	}
+	else {
+		// 原生算子：异步启动 PSIntersectCmd.exe，跑完后发出 colintersectCmdFinished 信号，
+		// 再触发 executeMainMatching；不能在这里立刻调，否则 txt 还没生成
+		QObject::disconnect(this, &SystemConfig::colintersectCmdFinished, nullptr, nullptr);
+		QObject::connect(this, &SystemConfig::colintersectCmdFinished, this,
+			[this, filteredFiles, &controlPointsPath]() {
+			QObject::disconnect(this, &SystemConfig::colintersectCmdFinished, nullptr, nullptr);
+			executeMainMatching(filteredFiles, controlPointsPath);
+		});
+		colIntersectCmd(DOMReferencefilename, DEMReferencefilename, filteredFiles,
+			QString::fromLocal8Bit("CtlPointMatch"), false);
+	}
 }
 
 /**
@@ -3844,10 +4103,17 @@ void SystemConfig::executeMainMatching(const QStringList& SatelliteImagefilename
 	}
 
 	if (!existingFiles.isEmpty()) {
-		QMessageBox::StandardButton reply = QMessageBox::question(nullptr,
-			QString::fromLocal8Bit("控制点匹配"),
-			QString::fromLocal8Bit("已经存在%1个匹配成果，是否重新匹配?").arg(existingFiles.size()),
-			QMessageBox::Yes | QMessageBox::No);
+		QMessageBox::StandardButton reply = QMessageBox::Yes;
+		if (!m_unattendedMode) {
+			reply = QMessageBox::question(nullptr,
+				QString::fromLocal8Bit("控制点匹配"),
+				QString::fromLocal8Bit("已经存在%1个匹配成果，是否重新匹配?").arg(existingFiles.size()),
+				QMessageBox::Yes | QMessageBox::No);
+		}
+		else {
+			// 无人值守：按“已有成果是否重新处理”策略自动决策
+			reply = m_unattendedReOrthoExisting ? QMessageBox::Yes : QMessageBox::No;
+		}
 
 		int ret = (reply == QMessageBox::Yes);
 
@@ -3928,7 +4194,7 @@ void SystemConfig::executeMainMatching(const QStringList& SatelliteImagefilename
 //		return;
 //	}
 //
-//	if (!m_imagePS->getWorkProcessflag()) {
+//	if (!m_imagePS->getWorkProcessflag() && !m_unattendedMode) {
 //		// 使用封装后的函数显示界面并等待用户确认 
 //		int result = showFunctionAndWait(QString::fromLocal8Bit("影像匹配"));
 //
@@ -4404,26 +4670,25 @@ void SystemConfig::modelMatchByInter(QStringList DEMReferencefilename,
 		return;
 	}
 
-	m_connectionId++;
-	if (m_intersectCmdConnection) {
-		disconnect(m_intersectCmdConnection);
-		m_intersectCmdConnection = QMetaObject::Connection(); // 重置为无效连接 
-	}
-	if (m_allintersectCmdConnection) {
-		disconnect(m_allintersectCmdConnection);
-		m_allintersectCmdConnection = QMetaObject::Connection(); // 重置为无效连接 
-	}
+	setProjectdir();
 
-	colcurrentIndex = 0; // 当前处理的图像索引 
-	//QObject::disconnect(this, &SystemConfig::intersectCmdFinished, nullptr, nullptr);
-	//QObject::disconnect(this, &SystemConfig::allIntersectCmdsFinished, nullptr, nullptr);
-		// 初始化处理 
-	if (colcurrentIndex == 0) {
-		//QObject::disconnect(this, &SystemConfig::intersectCmdFinished, nullptr, nullptr);
+	// DOM 与 DEM 合并成一次求交，避免两次遍历结果缓存
+	if (ui.intersect_useEngineCheckBox->isChecked()) {
+		// 自研引擎：内部同步等待、txt 已写好，立刻进入消费者
+		prepareIntersectionResults(SatelliteImagefilename, DOMReferencefilename, DEMReferencefilename,
+			projectdir + QString::fromLocal8Bit("RegisteOrtho/Register"), true,
+			QString::fromLocal8Bit("模型配准"));
+		exemodelMatchByInter(SatelliteImagefilename, cmodelMatchByIntePath);
+	}
+	else {
+		// 原生算子：备份文件流程是 DEM→信号→DOM→信号→emit allIntersectCmdsFinished→消费者。
+		// 必须挂信号链，不能立刻调 exemodelMatchByInter，否则 txt 还没生成
+		m_connectionId++;
+		if (m_intersectCmdConnection) { disconnect(m_intersectCmdConnection); m_intersectCmdConnection = QMetaObject::Connection(); }
+		if (m_allintersectCmdConnection) { disconnect(m_allintersectCmdConnection); m_allintersectCmdConnection = QMetaObject::Connection(); }
 
-		// 建立新连接 - 每次IntersectCmd完成后处理 
-		m_intersectCmdConnection = connect(
-			this, &SystemConfig::intersectCmdFinished,
+		colcurrentIndex = 0;
+		m_intersectCmdConnection = connect(this, &SystemConfig::intersectCmdFinished,
 			this, [this, DOMReferencefilename, SatelliteImagefilename, id = m_connectionId]() {
 			if (id != m_connectionId) return;
 			colcurrentIndex++;
@@ -4436,28 +4701,25 @@ void SystemConfig::modelMatchByInter(QStringList DEMReferencefilename,
 				disconnect(m_intersectCmdConnection);
 				emit allIntersectCmdsFinished();
 			}
+		}, Qt::UniqueConnection);
 
-		}
-		, Qt::UniqueConnection);
+		m_allintersectCmdConnection = QObject::connect(this, &SystemConfig::allIntersectCmdsFinished,
+			this, [this, SatelliteImagefilename, &cmodelMatchByIntePath, id = m_connectionId]() {
+			disconnect(m_allintersectCmdConnection);
+			if (id != m_connectionId) return;
+			exemodelMatchByInter(SatelliteImagefilename, cmodelMatchByIntePath);
+		}, Qt::UniqueConnection);
 
-		// 开始处理第一个图像
 		if (!SatelliteImagefilename.empty()) {
 			if (!DEMReferencefilename.isEmpty()) {
-				IntersectCmd(DEMReferencefilename, SatelliteImagefilename, QString::fromLocal8Bit("DEM"), QString::fromLocal8Bit("RegisteOrtho/Register"));
+				IntersectCmd(DEMReferencefilename, SatelliteImagefilename,
+					QString::fromLocal8Bit("DEM"), QString::fromLocal8Bit("RegisteOrtho/Register"));
 			}
 			else {
 				emit intersectCmdFinished();
 			}
 		}
 	}
-
-	//QObject::disconnect(this, &SystemConfig::allIntersectCmdsFinished, nullptr, nullptr);
-
-	m_allintersectCmdConnection = QObject::connect(this, &SystemConfig::allIntersectCmdsFinished, this, [this, SatelliteImagefilename, &cmodelMatchByIntePath, id = m_connectionId]() {
-		disconnect(m_allintersectCmdConnection);
-		if (id != m_connectionId) return;
-		exemodelMatchByInter(SatelliteImagefilename, cmodelMatchByIntePath);
-	}, Qt::UniqueConnection);
 }
 
 /**
@@ -4509,7 +4771,8 @@ void SystemConfig::exemodelMatchByInter(const QStringList& SatelliteImagefilenam
 	// 计算总任务数   
 	for (auto data : SatelliteImagefilename) {
 		QStringList DOMpaths;
-		QString filePathDOM = (projectdir + "RegisteOrtho/Register" + "/" + "TargetFile" + QString::number(index1) + QString::fromLocal8Bit("_") + QString::fromLocal8Bit("DOM") + ".txt");
+		QString filePathDOM = PublicFunctions::resolveImageOutputPath(projectdir + "RegisteOrtho/Register", data,
+			QString::fromLocal8Bit("_DOM"), "txt", QString::fromLocal8Bit("TargetFile%1_DOM.txt").arg(index1));
 		QFile fileTXTDOM(filePathDOM);
 
 		if (!fileTXTDOM.open(QIODevice::ReadOnly | QIODevice::Text)) {
@@ -4520,6 +4783,7 @@ void SystemConfig::exemodelMatchByInter(const QStringList& SatelliteImagefilenam
 			return;
 		}
 		QTextStream inDOM(&fileTXTDOM);
+		inDOM.setCodec("UTF-8");
 		int lineNumberDOM = 0;
 		while (!inDOM.atEnd()) {
 			QString line = inDOM.readLine().trimmed();
@@ -4600,17 +4864,19 @@ void SystemConfig::exemodelMatchByInter(const QStringList& SatelliteImagefilenam
 	for (auto data : SatelliteImagefilename)
 	{
 		QStringList DEMpaths;
-		QString filePathDEM = (projectdir + "RegisteOrtho/Register/TargetFile" + QString::number(index1) + QString::fromLocal8Bit("_") + QString::fromLocal8Bit("DEM") + ".txt");
+		QString filePathDEM = PublicFunctions::resolveImageOutputPath(projectdir + "RegisteOrtho/Register", data,
+			QString::fromLocal8Bit("_DEM"), "txt", QString::fromLocal8Bit("TargetFile%1_DEM.txt").arg(index1));
 		QFile fileTXTDEM(filePathDEM);
 
 		if (!fileTXTDEM.open(QIODevice::ReadOnly | QIODevice::Text)) {
 			//qDebug() << "Failed to open file:" + filePathDEM;
 			//ModelMutex.unlock();
-			PROJECT_LOG_ERROR(m_imagePS->CurrentConfig, QString::fromLocal8Bit("模型配准打开DEM求交函数结果文件失败 ") + filePathDEM);
+			PROJECT_LOG_WARNING(m_imagePS->CurrentConfig, QString::fromLocal8Bit("模型配准打开DEM求交函数结果文件失败, 视为无交集: ") + filePathDEM);
 			//emit FunctionAbnormalExit(QString::fromLocal8Bit("模型配准打开求交函数结果文件失败"));
 			//return;
 		}
 		QTextStream inDEM(&fileTXTDEM);
+		inDEM.setCodec("UTF-8");
 		int lineNumberDEM = 0;
 		while (!inDEM.atEnd()) {
 			QString line = inDEM.readLine().trimmed();
@@ -4619,15 +4885,22 @@ void SystemConfig::exemodelMatchByInter(const QStringList& SatelliteImagefilenam
 			if (lineNumberDEM == 1) {
 				continue;
 			}
-			// 从第二行开始读取路径 
+			// 从第二行开始读取路径
 			if (!line.isEmpty()) {
 				DEMpaths.append(line);
 			}
 		}
 		fileTXTDEM.close();
 
+		// 与参考DEM无交集时使用全球DEM兜底, 避免任务单 numOfRefDems 为0
+		if (DEMpaths.isEmpty()) {
+			DEMpaths.append(getGlobalDemFilePath());
+			PROJECT_LOG_WARNING(m_imagePS->CurrentConfig, QString::fromLocal8Bit("模型配准: 影像与参考DEM无交集, 使用全球DEM: ") + data);
+		}
+
 		QStringList DOMpaths;
-		QString filePathDOM = (projectdir + "RegisteOrtho/Register/TargetFile" + QString::number(index1) + QString::fromLocal8Bit("_") + QString::fromLocal8Bit("DOM") + ".txt");
+		QString filePathDOM = PublicFunctions::resolveImageOutputPath(projectdir + "RegisteOrtho/Register", data,
+			QString::fromLocal8Bit("_DOM"), "txt", QString::fromLocal8Bit("TargetFile%1_DOM.txt").arg(index1));
 		QFile fileTXTDOM(filePathDOM);
 
 		if (!fileTXTDOM.open(QIODevice::ReadOnly | QIODevice::Text)) {
@@ -4638,6 +4911,7 @@ void SystemConfig::exemodelMatchByInter(const QStringList& SatelliteImagefilenam
 			return;
 		}
 		QTextStream inDOM(&fileTXTDOM);
+		inDOM.setCodec("UTF-8");
 		int lineNumberDOM = 0;
 		while (!inDOM.atEnd()) {
 			QString line = inDOM.readLine().trimmed();
@@ -4812,10 +5086,16 @@ void SystemConfig::exemodelMatchByInter(const QStringList& SatelliteImagefilenam
 
 	if (!existingFiles.isEmpty()) {
 
-		QMessageBox::StandardButton reply = QMessageBox::question(nullptr,
-			QString::fromLocal8Bit("模型配准"),
-			QString::fromLocal8Bit("已经存在%1个配准成果，是否重新配准?").arg(existingFiles.size()),
-			QMessageBox::Yes | QMessageBox::No);
+		QMessageBox::StandardButton reply = QMessageBox::Yes;
+		if (!m_unattendedMode) {
+			reply = QMessageBox::question(nullptr,
+				QString::fromLocal8Bit("模型配准"),
+				QString::fromLocal8Bit("已经存在%1个配准成果，是否重新配准?").arg(existingFiles.size()),
+				QMessageBox::Yes | QMessageBox::No);
+		}
+		else {
+			reply = m_unattendedReOrthoExisting ? QMessageBox::Yes : QMessageBox::No;
+		}
 
 		int ret = (reply == QMessageBox::Yes);
 
@@ -4924,8 +5204,18 @@ void SystemConfig::startNextTasks(QString title, bool enableLogging)
 					//m_taskQueue.clear();
 					//return;
 					if(title == QString::fromLocal8Bit("****控制点匹配"))
-						m_taskQueue_col.enqueue(task);
+					m_taskQueue_col.enqueue(task);
 				}
+			}
+
+			// 从 .log 中提取 [ERROR] 行并报告(三重输出: logEdit + PROJECT_LOG_ERROR + 非阻塞QMessageBox)
+			{
+				QFileInfo fi(task.taskFilePath);
+				QString logPath = fi.absolutePath() + "/" + fi.completeBaseName() + ".log";
+				reportLogErrorsIfAny(logPath,
+					title,
+					QString::fromLocal8Bit("任务%1/%2").arg(m_completedTasks.load()).arg(m_totalTasks),
+					operatorDisplayNameFromPath(task.operatorName));
 			}
 
 			//if (enableLogging) {
@@ -5229,6 +5519,16 @@ void SystemConfig::startNextTaskcols(QString title)
 			m_runningProcesses.fetchAndSubOrdered(1);
 			m_completedTasks.fetchAndAddOrdered(1);
 
+			// 从 .log 中提取 [ERROR] 行并报告
+			{
+				QFileInfo fi(task.taskFilePath);
+				QString logPath = fi.absolutePath() + "/" + fi.completeBaseName() + ".log";
+				reportLogErrorsIfAny(logPath,
+					title,
+					QString::fromLocal8Bit("重试任务%1/%2").arg(m_completedTasks.load()).arg(m_coltotalTasks),
+					operatorDisplayNameFromPath(task.operatorName));
+			}
+
 			logEdit->append(QString::fromLocal8Bit("已完成任务：%1/%2")
 				.arg(m_completedTasks.load())
 				.arg(m_coltotalTasks));
@@ -5317,6 +5617,16 @@ void SystemConfig::startNextTasksIRange(QString title, bool enableLogging)
 				logEdit->append(QString::fromLocal8Bit("任务未完成: %1").arg(errorstr));
 			}
 
+			// 从 .log 中提取 [ERROR] 行并报告
+			{
+				QFileInfo fi(task.taskFilePath);
+				QString logPath = fi.absolutePath() + "/" + fi.completeBaseName() + ".log";
+				reportLogErrorsIfAny(logPath,
+					title,
+					QString::fromLocal8Bit("任务%1/%2").arg(m_completedTasksIR.load()).arg(progressBar ? progressBar->maximum() : 0),
+					operatorDisplayNameFromPath(task.operatorName));
+			}
+
 			if (enableLogging) {
 				logEdit->append(QString::fromLocal8Bit("已完成任务：%1/%2")
 					.arg(m_completedTasksIR.load())
@@ -5372,7 +5682,7 @@ void SystemConfig::FreeNetworkAdjust(QStringList DEMReferencefilename)
 		return;
 	}
 
-	if (!m_imagePS->getWorkProcessflag()) {
+	if (!m_imagePS->getWorkProcessflag() && !m_unattendedMode) {
 		// 使用封装后的函数显示界面并等待用户确认 
 		int result = showFunctionAndWait(QString::fromLocal8Bit("卫片平差"));
 
@@ -5405,6 +5715,11 @@ void SystemConfig::FreeNetworkAdjust(QStringList DEMReferencefilename)
 	// 2. 进程结束时自动显示 
 	connect(process1, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
 		[=](int exitCode, QProcess::ExitStatus status) {
+		reportLogErrorsIfAny(QFileInfo(xmlPath).absolutePath() + "/" + QFileInfo(xmlPath).completeBaseName() + ".log",
+			QString::fromLocal8Bit("自由网平差"),
+			QString::fromLocal8Bit("模型配对"),
+			operatorDisplayNameFromPath(authCmd));
+
 		//logEdit->append(QString::fromLocal8Bit("****自由网任务单完成！"));
 		process1->deleteLater(); // 安全释放内存
 		m_systemProcesses.removeOne(process1);
@@ -5811,6 +6126,11 @@ void SystemConfig::FreeNetworkAdjust(QStringList DEMReferencefilename)
 		// 2. 进程结束时自动显示结束时间和耗时   
 		connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
 			[=](int exitCode, QProcess::ExitStatus status) {
+			reportLogErrorsIfAny(QFileInfo(outputPath).absolutePath() + "/" + QFileInfo(outputPath).completeBaseName() + ".log",
+				QString::fromLocal8Bit("自由网平差"),
+				QString::fromLocal8Bit("解算"),
+				operatorDisplayNameFromPath(authCmd));
+
 			m_systemProcesses.removeOne(process);
 			QDateTime endTime = QDateTime::currentDateTime();
 			PROJECT_LOG_INFO(m_imagePS->CurrentConfig, QString::fromLocal8Bit("自由网平差结束时间:") + endTime.toString(QString::fromLocal8Bit("hh时mm分ss秒")));
@@ -5998,7 +6318,7 @@ void SystemConfig::controlNetAdjust(QStringList DEMReferencefilename)
 		return;
 	}
 
-	if (!m_imagePS->getWorkProcessflag()) {
+	if (!m_imagePS->getWorkProcessflag() && !m_unattendedMode) {
 		// 使用封装后的函数显示界面并等待用户确认 
 		int result = showFunctionAndWait(QString::fromLocal8Bit("卫片平差"));
 
@@ -6033,6 +6353,11 @@ void SystemConfig::controlNetAdjust(QStringList DEMReferencefilename)
 	//进程结束时自动显示 
 	connect(process1, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
 		[=](int exitCode, QProcess::ExitStatus status) {
+		reportLogErrorsIfAny(QFileInfo(xmlPath).absolutePath() + "/" + QFileInfo(xmlPath).completeBaseName() + ".log",
+			QString::fromLocal8Bit("控制网平差"),
+			QString::fromLocal8Bit("模型配对"),
+			operatorDisplayNameFromPath(authCmd));
+
 		process1->deleteLater(); // 安全释放内存
 		m_systemProcesses.removeOne(process1);
 		bool IsDelTieErrorPtS = ui.checkBox_49->isChecked();
@@ -6431,6 +6756,11 @@ void SystemConfig::controlNetAdjust(QStringList DEMReferencefilename)
 		// 2. 进程结束时自动显示结束时间和耗时   
 		connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
 			[=](int exitCode, QProcess::ExitStatus status) {
+			reportLogErrorsIfAny(QFileInfo(outputPath).absolutePath() + "/" + QFileInfo(outputPath).completeBaseName() + ".log",
+				QString::fromLocal8Bit("控制网平差"),
+				QString::fromLocal8Bit("解算"),
+				operatorDisplayNameFromPath(authCmd));
+
 			m_systemProcesses.removeOne(process);
 			QDateTime endTime = QDateTime::currentDateTime();
 			PROJECT_LOG_INFO(m_imagePS->CurrentConfig, QString::fromLocal8Bit("控制网平差结束时间:") + endTime.toString(QString::fromLocal8Bit("hh时mm分ss秒")));
@@ -6788,7 +7118,7 @@ void SystemConfig::orthorectification(QStringList DEMReferencefilename, QStringL
 		return;
 	}
 
-	if (!m_imagePS->getWorkProcessflag()) {
+	if (!m_imagePS->getWorkProcessflag() && !m_unattendedMode) {
 		// 使用封装后的函数显示界面并等待用户确认 
 		int result = showFunctionAndWait(QString::fromLocal8Bit("正射纠正"));
 
@@ -6802,14 +7132,11 @@ void SystemConfig::orthorectification(QStringList DEMReferencefilename, QStringL
 	logEdit->append(QString::fromLocal8Bit("****正射纠正****"));
 
 	QStringList filteredFiles = filterSatelliteImagesByColumn(SatelliteImagefilename, 9);
+	filteredFiles = checkDuplicateImageNames(filteredFiles, QString::fromLocal8Bit("正射纠正"));
 
 	if (!DEMReferencefilename.empty()){
 
-		QObject::disconnect(this, &SystemConfig::intersectCmdFinished, nullptr, nullptr);
-
-		// 2. 建立新连接 
-		QObject::connect(this, &SystemConfig::intersectCmdFinished, this, [=]() {
-			QObject::disconnect(this, &SystemConfig::intersectCmdFinished, nullptr, nullptr);
+		auto runOrthoTasks = [=]() {
 			// 保存卫星影像列表到成员变量以便后续清理
 			m_orthoSatelliteImages = filteredFiles;
 
@@ -6862,26 +7189,32 @@ void SystemConfig::orthorectification(QStringList DEMReferencefilename, QStringL
 			int index = 0;
 			for (auto data : filteredFiles) {
 				QStringList DEMpaths;
-				QString filePathDEM = (projectdir + "Ortho" + "/" + "TargetFile" + QString::number(index) + QString::fromLocal8Bit("_") + QString::fromLocal8Bit("DEM") + ".txt");
+				QString filePathDEM = PublicFunctions::resolveImageOutputPath(projectdir + "Ortho", data,
+					QString::fromLocal8Bit("_DEM"), "txt", QString::fromLocal8Bit("TargetFile%1_DEM.txt").arg(index));
 				QFile fileTXTDEM(filePathDEM);
 
 				if (!fileTXTDEM.open(QIODevice::ReadOnly | QIODevice::Text)) {
 					//qDebug() << "Failed to open file:" << filePathDEM;
-					ModelMutex.unlock();
-					PROJECT_LOG_ERROR(m_imagePS->CurrentConfig, QString::fromLocal8Bit("正射纠正打开求交成果文件失败: ") + filePathDEM);
-					emit FunctionAbnormalExit(QString::fromLocal8Bit("正射纠正打开求交成果文件失败") + filePathDEM);
-					continue;
+					PROJECT_LOG_WARNING(m_imagePS->CurrentConfig, QString::fromLocal8Bit("正射纠正打开求交成果文件失败, 视为无交集: ") + filePathDEM);
+				}
+				else {
+					QTextStream inDEM(&fileTXTDEM);
+					inDEM.setCodec("UTF-8");
+					int lineNumberDEM = 0;
+					while (!inDEM.atEnd()) {
+						QString line = inDEM.readLine().trimmed();
+						lineNumberDEM++;
+						if (lineNumberDEM == 1) continue;
+						if (!line.isEmpty()) DEMpaths.append(line);
+					}
+					fileTXTDEM.close();
 				}
 
-				QTextStream inDEM(&fileTXTDEM);
-				int lineNumberDEM = 0;
-				while (!inDEM.atEnd()) {
-					QString line = inDEM.readLine().trimmed();
-					lineNumberDEM++;
-					if (lineNumberDEM == 1) continue;
-					if (!line.isEmpty()) DEMpaths.append(line);
+				// 与参考DEM无交集时使用全球DEM兜底, 避免任务单缺少DEM
+				if (DEMpaths.isEmpty()) {
+					DEMpaths.append(getGlobalDemFilePath());
+					PROJECT_LOG_WARNING(m_imagePS->CurrentConfig, QString::fromLocal8Bit("正射纠正: 影像与参考DEM无交集, 使用全球DEM: ") + data);
 				}
-				fileTXTDEM.close();
 
 				QFileInfo fileInfo(data);
 				QDomDocument doc;
@@ -6914,8 +7247,8 @@ void SystemConfig::orthorectification(QStringList DEMReferencefilename, QStringL
 				//QMap<QString, QString> configInfo = m_imagePS->SetOrthoInfoWidget->getFileConfigInfo(fileInfo.completeBaseName());
 				QMap<QString, QString> configInfo = SetOrthoInfoConfig->getFileConfigInfo(fileInfo.completeBaseName());
 				if (!configInfo.empty()) {
-					GSDXnum = configInfo["GSDX"].toDouble();
-					GSDYnum = configInfo["GSDY"].toDouble();
+					GSDXnum = configInfo["GSDX"].trimmed().isEmpty() ? GSDXnum : configInfo["GSDX"].toDouble();
+					GSDYnum = configInfo["GSDY"].trimmed().isEmpty() ? GSDYnum : configInfo["GSDY"].toDouble();
 					QString projection = configInfo["Projection"];
 					if (projection != "")
 						wktHCSP = projection;
@@ -6967,7 +7300,7 @@ void SystemConfig::orthorectification(QStringList DEMReferencefilename, QStringL
 				root.appendChild(RectifyPara);
 				doc.appendChild(root);
 
-				QString xmlPath = projectdir + "Ortho/PSOrthoCmd_" + QString::number(index) + ".xml";
+				QString xmlPath = PublicFunctions::buildImageOutputPath(projectdir + "Ortho", data, QString(), "xml");
 				QFile file(xmlPath);
 				if (!file.open(QIODevice::WriteOnly | QIODevice::Text))
 				{
@@ -7000,9 +7333,27 @@ void SystemConfig::orthorectification(QStringList DEMReferencefilename, QStringL
 			logEdit->append(QString::fromLocal8Bit("****开始时间：") + m_startTime.toString(QString::fromLocal8Bit("hh时mm分ss秒")));
 			PROJECT_LOG_INFO(m_imagePS->CurrentConfig, QString::fromLocal8Bit("正射纠正开始执行:") + m_startTime.toString(QString::fromLocal8Bit("hh时mm分ss秒")));
 			startNextTasks(QString::fromLocal8Bit("****正射纠正"));
-		});
+		};
 
-		IntersectCmd(DEMReferencefilename, filteredFiles, QString::fromLocal8Bit("DEM"), QString::fromLocal8Bit("Ortho"));
+		QMap<QString, QStringList> demIntersectMap;
+		if (ui.intersect_useEngineCheckBox->isChecked()) {
+			// 自研引擎：同步跑完、txt 已生成，立刻进入消费者
+			prepareIntersectionResults(filteredFiles, DEMReferencefilename, "DEM",
+				projectdir + QString::fromLocal8Bit("Ortho"), true,
+				demIntersectMap, QString::fromLocal8Bit("正射纠正"));
+			runOrthoTasks();
+		}
+		else {
+			// 原生算子：备份文件是 connect(intersectCmdFinished, 消费者) → IntersectCmd()。
+			// 必须靠信号延迟触发 runOrthoTasks，不能立刻调
+			QObject::disconnect(this, &SystemConfig::intersectCmdFinished, nullptr, nullptr);
+			QObject::connect(this, &SystemConfig::intersectCmdFinished, this, [this, runOrthoTasks]() {
+				QObject::disconnect(this, &SystemConfig::intersectCmdFinished, nullptr, nullptr);
+				runOrthoTasks();
+			});
+			IntersectCmd(DEMReferencefilename, filteredFiles,
+				QString::fromLocal8Bit("DEM"), QString::fromLocal8Bit("Ortho"), false);
+		}
 	}
 	else {
 		// 保存卫星影像列表到成员变量以便后续清理
@@ -7084,8 +7435,8 @@ void SystemConfig::orthorectification(QStringList DEMReferencefilename, QStringL
 
 			QMap<QString, QString> configInfo = SetOrthoInfoConfig->getFileConfigInfo(fileInfo.completeBaseName());
 			if (!configInfo.empty()) {
-				GSDXnum = configInfo["GSDX"].toDouble();
-				GSDYnum = configInfo["GSDY"].toDouble();
+				GSDXnum = configInfo["GSDX"].trimmed().isEmpty() ? GSDXnum : configInfo["GSDX"].toDouble();
+				GSDYnum = configInfo["GSDY"].trimmed().isEmpty() ? GSDYnum : configInfo["GSDY"].toDouble();
 				QString projection = configInfo["Projection"];
 				if (projection != "")
 					wktHCSP = projection;
@@ -7137,7 +7488,7 @@ void SystemConfig::orthorectification(QStringList DEMReferencefilename, QStringL
 			root.appendChild(RectifyPara);
 			doc.appendChild(root);
 
-			QString xmlPath = projectdir + "Ortho/PSOrthoCmd_" + QString::number(index) + ".xml";
+			QString xmlPath = PublicFunctions::buildImageOutputPath(projectdir + "Ortho", data, QString(), "xml");
 			QFile file(xmlPath);
 			if (!file.open(QIODevice::WriteOnly | QIODevice::Text))
 			{
@@ -7194,13 +7545,11 @@ void SystemConfig::AlignmentAdjustment(QStringList DEMReferencefilename, QString
 	setProjectdir();
 	logEdit->append(QString::fromLocal8Bit("****配准纠正****"));
 
+	SatelliteImagefilename = checkDuplicateImageNames(SatelliteImagefilename, QString::fromLocal8Bit("配准纠正"));
+
 	if (!DEMReferencefilename.empty()){
 
-		QObject::disconnect(this, &SystemConfig::intersectCmdFinished, nullptr, nullptr);
-
-		// 2. 建立新连接 
-		QObject::connect(this, &SystemConfig::intersectCmdFinished, this, [=]() {
-			QObject::disconnect(this, &SystemConfig::intersectCmdFinished, nullptr, nullptr);
+		auto runRegisterOrthoTasks = [=]() {
 			// 保存卫星影像列表到成员变量以便后续清理
 			m_orthoSatelliteImages = SatelliteImagefilename;
 
@@ -7253,26 +7602,32 @@ void SystemConfig::AlignmentAdjustment(QStringList DEMReferencefilename, QString
 			int index = 0;
 			for (auto data : SatelliteImagefilename) {
 				QStringList DEMpaths;
-				QString filePathDEM = (projectdir + "RegisteOrtho/Ortho" + "/" + "TargetFile" + QString::number(index) + QString::fromLocal8Bit("_") + QString::fromLocal8Bit("DEM") + ".txt");
+				QString filePathDEM = PublicFunctions::resolveImageOutputPath(projectdir + "RegisteOrtho/Ortho", data,
+					QString::fromLocal8Bit("_DEM"), "txt", QString::fromLocal8Bit("TargetFile%1_DEM.txt").arg(index));
 				QFile fileTXTDEM(filePathDEM);
 
 				if (!fileTXTDEM.open(QIODevice::ReadOnly | QIODevice::Text)) {
 					//qDebug() << "Failed to open file:" << filePathDEM;
-					ModelMutex.unlock();
-					PROJECT_LOG_ERROR(m_imagePS->CurrentConfig, QString::fromLocal8Bit("配准纠正打开求交成果文件失败: ") + filePathDEM);
-					emit FunctionAbnormalExit(QString::fromLocal8Bit("配准纠正打开求交成果文件失败") + filePathDEM);
-					return;
+					PROJECT_LOG_WARNING(m_imagePS->CurrentConfig, QString::fromLocal8Bit("配准纠正打开求交成果文件失败, 视为无交集: ") + filePathDEM);
+				}
+				else {
+					QTextStream inDEM(&fileTXTDEM);
+					inDEM.setCodec("UTF-8");
+					int lineNumberDEM = 0;
+					while (!inDEM.atEnd()) {
+						QString line = inDEM.readLine().trimmed();
+						lineNumberDEM++;
+						if (lineNumberDEM == 1) continue;
+						if (!line.isEmpty()) DEMpaths.append(line);
+					}
+					fileTXTDEM.close();
 				}
 
-				QTextStream inDEM(&fileTXTDEM);
-				int lineNumberDEM = 0;
-				while (!inDEM.atEnd()) {
-					QString line = inDEM.readLine().trimmed();
-					lineNumberDEM++;
-					if (lineNumberDEM == 1) continue;
-					if (!line.isEmpty()) DEMpaths.append(line);
+				// 与参考DEM无交集时使用全球DEM兜底, 避免任务单缺少DEM
+				if (DEMpaths.isEmpty()) {
+					DEMpaths.append(getGlobalDemFilePath());
+					PROJECT_LOG_WARNING(m_imagePS->CurrentConfig, QString::fromLocal8Bit("配准纠正: 影像与参考DEM无交集, 使用全球DEM: ") + data);
 				}
-				fileTXTDEM.close();
 
 				QFileInfo fileInfo(data);
 				QDomDocument doc;
@@ -7304,8 +7659,8 @@ void SystemConfig::AlignmentAdjustment(QStringList DEMReferencefilename, QString
 
 				QMap<QString, QString> configInfo = SetOrthoInfoConfig->getFileConfigInfo(fileInfo.completeBaseName());
 				if (!configInfo.empty()) {
-					GSDXnum = configInfo["GSDX"].toDouble();
-					GSDYnum = configInfo["GSDY"].toDouble();
+					GSDXnum = configInfo["GSDX"].trimmed().isEmpty() ? GSDXnum : configInfo["GSDX"].toDouble();
+					GSDYnum = configInfo["GSDY"].trimmed().isEmpty() ? GSDYnum : configInfo["GSDY"].toDouble();
 					QString projection = configInfo["Projection"];
 					if (projection != "")
 						wktHCSP = projection;
@@ -7357,7 +7712,7 @@ void SystemConfig::AlignmentAdjustment(QStringList DEMReferencefilename, QString
 				root.appendChild(RectifyPara);
 				doc.appendChild(root);
 
-				QString xmlPath = projectdir + "RegisteOrtho/Ortho/PSOrthoCmd_" + QString::number(index) + ".xml";
+				QString xmlPath = PublicFunctions::buildImageOutputPath(projectdir + "RegisteOrtho/Ortho", data, QString(), "xml");
 				QFile file(xmlPath);
 				if (!file.open(QIODevice::WriteOnly | QIODevice::Text))
 				{
@@ -7390,9 +7745,27 @@ void SystemConfig::AlignmentAdjustment(QStringList DEMReferencefilename, QString
 			PROJECT_LOG_INFO(m_imagePS->CurrentConfig, QString::fromLocal8Bit("配准纠正开始执行:") + m_startTime.toString(QString::fromLocal8Bit("hh时mm分ss秒")));
 			logEdit->append(QString::fromLocal8Bit("****开始时间：") + m_startTime.toString(QString::fromLocal8Bit("hh时mm分ss秒")));
 			startNextTasks(QString::fromLocal8Bit("****配准纠正"));
-		});
+		};
 
-		IntersectCmd(DEMReferencefilename, SatelliteImagefilename, QString::fromLocal8Bit("DEM"), QString::fromLocal8Bit("RegisteOrtho/Ortho"));
+		QMap<QString, QStringList> demIntersectMap;
+		if (ui.intersect_useEngineCheckBox->isChecked()) {
+			// 自研引擎：同步跑完、txt 已生成，立刻进入消费者
+			prepareIntersectionResults(SatelliteImagefilename, DEMReferencefilename, "DEM",
+				projectdir + QString::fromLocal8Bit("RegisteOrtho/Ortho"), true,
+				demIntersectMap, QString::fromLocal8Bit("配准纠正"));
+			runRegisterOrthoTasks();
+		}
+		else {
+			// 原生算子：备份文件是 connect(intersectCmdFinished, 消费者) → IntersectCmd()。
+			// 必须靠信号延迟触发 runRegisterOrthoTasks，不能立刻调
+			QObject::disconnect(this, &SystemConfig::intersectCmdFinished, nullptr, nullptr);
+			QObject::connect(this, &SystemConfig::intersectCmdFinished, this, [this, runRegisterOrthoTasks]() {
+				QObject::disconnect(this, &SystemConfig::intersectCmdFinished, nullptr, nullptr);
+				runRegisterOrthoTasks();
+			});
+			IntersectCmd(DEMReferencefilename, SatelliteImagefilename,
+				QString::fromLocal8Bit("DEM"), QString::fromLocal8Bit("RegisteOrtho"), false);
+		}
 	}
 	else {
 		// 保存卫星影像列表到成员变量以便后续清理
@@ -7472,8 +7845,8 @@ void SystemConfig::AlignmentAdjustment(QStringList DEMReferencefilename, QString
 
 			QMap<QString, QString> configInfo = SetOrthoInfoConfig->getFileConfigInfo(fileInfo.completeBaseName());
 			if (!configInfo.empty()) {
-				GSDXnum = configInfo["GSDX"].toDouble();
-				GSDYnum = configInfo["GSDY"].toDouble();
+				GSDXnum = configInfo["GSDX"].trimmed().isEmpty() ? GSDXnum : configInfo["GSDX"].toDouble();
+				GSDYnum = configInfo["GSDY"].trimmed().isEmpty() ? GSDYnum : configInfo["GSDY"].toDouble();
 				QString projection = configInfo["Projection"];
 				if (projection != "")
 					wktHCSP = projection;
@@ -7525,7 +7898,7 @@ void SystemConfig::AlignmentAdjustment(QStringList DEMReferencefilename, QString
 			root.appendChild(RectifyPara);
 			doc.appendChild(root);
 
-			QString xmlPath = projectdir + "RegisteOrtho/Ortho/PSOrthoCmd_" + QString::number(index) + ".xml";
+			QString xmlPath = PublicFunctions::buildImageOutputPath(projectdir + "RegisteOrtho/Ortho", data, QString(), "xml");
 			QFile file(xmlPath);
 			if (!file.open(QIODevice::WriteOnly | QIODevice::Text))
 			{
@@ -7570,7 +7943,7 @@ void SystemConfig::imageInterAction()
 		return;
 	}
 
-	if (!m_imagePS->getWorkProcessflag()) {
+	if (!m_imagePS->getWorkProcessflag() && !m_unattendedMode) {
 		// 使用封装后的函数显示界面并等待用户确认 
 		int result = showFunctionAndWait(QString::fromLocal8Bit("影像融合"));
 
@@ -7607,7 +7980,12 @@ void SystemConfig::imageInterAction()
 	PROJECT_LOG_INFO(m_imagePS->CurrentConfig, QString::fromLocal8Bit("影像融合模型配对开始..."));
 
 	connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
-		[this, process](int exitCode, QProcess::ExitStatus status) {
+		[this, process, xmlPath, authCmd](int exitCode, QProcess::ExitStatus status) {
+		reportLogErrorsIfAny(QFileInfo(xmlPath).absolutePath() + "/" + QFileInfo(xmlPath).completeBaseName() + ".log",
+			QString::fromLocal8Bit("影像融合"),
+			QString::fromLocal8Bit("模型配对"),
+			operatorDisplayNameFromPath(authCmd));
+
 		m_systemProcesses.removeOne(process);
 		PROJECT_LOG_INFO(m_imagePS->CurrentConfig, QString::fromLocal8Bit("影像融合模型配对完成..."));
 
@@ -7740,10 +8118,17 @@ void SystemConfig::imageInterAction()
 		// 处理重复文件情况
 		bool processAll = true;
 		if (duplicateCount > 0) {  // 移除了imageInterPath的条件检查，因为已经在上面处理 
-			QMessageBox::StandardButton reply = QMessageBox::question(nullptr,
-				QString::fromLocal8Bit("文件已存在"),
-				QString::fromLocal8Bit("已经存在%1个匹配成果，是否重新融合?").arg(duplicateCount),
-				QMessageBox::Yes | QMessageBox::No);
+			QMessageBox::StandardButton reply = QMessageBox::Yes;
+			if (!m_unattendedMode) {
+				reply = QMessageBox::question(nullptr,
+					QString::fromLocal8Bit("文件已存在"),
+					QString::fromLocal8Bit("已经存在%1个匹配成果，是否重新融合?").arg(duplicateCount),
+					QMessageBox::Yes | QMessageBox::No);
+			}
+			else {
+				// 无人值守：按“已有成果是否重新处理”策略自动决策，不弹窗
+				reply = m_unattendedReOrthoExisting ? QMessageBox::Yes : QMessageBox::No;
+			}
 
 			processAll = (reply == QMessageBox::Yes);
 			PROJECT_LOG_INFO(m_imagePS->CurrentConfig, QString::fromLocal8Bit("影像融合: 用户选择不覆盖已有成果文件,已存在:总和 , ") + QString::number(duplicateCount) + " : " + QString::number(modelIndex));
@@ -7877,7 +8262,8 @@ void SystemConfig::imageInterAction()
 
 			doc.appendChild(root);
 			// 写入文件 
-			QString xmlPath = (projectdir + QString::fromLocal8Bit("Fusion/PSFusionCmd") + QString::number(modelIndex) + QString::fromLocal8Bit(".xml"));
+			QString xmlPath = PublicFunctions::buildImageOutputPath(projectdir + QString::fromLocal8Bit("Fusion"),
+				cmdoutModel.firstChildElement("MulImageName").text(), QString(), "xml");
 
 			QFile file(xmlPath);
 			if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
@@ -7928,7 +8314,7 @@ void SystemConfig::TrueColorConversion(QStringList imagePath)
 		return;
 	}
 
-	if ((!m_imagePS->getWorkProcessflag())&& !(ConvertTo8Bitflag && ui.output8bImage_checkBox->isChecked())) {
+	if ((!m_imagePS->getWorkProcessflag()) && !(ConvertTo8Bitflag && ui.output8bImage_checkBox->isChecked()) && !m_unattendedMode) {
 		// 使用封装后的函数显示界面并等待用户确认 
 		int result = showFunctionAndWait(QString::fromLocal8Bit("真彩色转换"));
 
@@ -7942,6 +8328,8 @@ void SystemConfig::TrueColorConversion(QStringList imagePath)
 	QString outputDir;
 	QString protitle;
 	setProjectdir();
+
+	imagePath = checkDuplicateImageNames(imagePath, QString::fromLocal8Bit("真彩色转换"));
 
 	if (ConvertTo8Bitflag && ui.output8bImage_checkBox->isChecked()) {
 		// 修改输出目录为Dodging目录 
@@ -8029,8 +8417,11 @@ void SystemConfig::TrueColorConversion(QStringList imagePath)
 	m_taskQueue.clear();
 	m_runningProcesses.store(0);
 	m_completedTasks.store(0);
-	m_startTime = QDateTime::currentDateTime();
 	m_totalTasks = 0;
+	if (!ConvertTo8Bitflag) {
+		m_startTime = QDateTime::currentDateTime();
+	}
+
 
 	QVector<bool> isDuplicate;
 	bool processAll = true;
@@ -8054,10 +8445,16 @@ void SystemConfig::TrueColorConversion(QStringList imagePath)
 
 		// 处理重复文件情况 
 		if (duplicateCount > 0) {
-			QMessageBox::StandardButton reply = QMessageBox::question(nullptr,
-				QString::fromLocal8Bit("文件已存在"),
-				QString::fromLocal8Bit("已经存在%1个转换成果，是否重新转换?").arg(duplicateCount),
-				QMessageBox::Yes | QMessageBox::No);
+			QMessageBox::StandardButton reply = QMessageBox::Yes;
+			if (!m_unattendedMode) {
+				reply = QMessageBox::question(nullptr,
+					QString::fromLocal8Bit("文件已存在"),
+					QString::fromLocal8Bit("已经存在%1个转换成果，是否重新转换?").arg(duplicateCount),
+					QMessageBox::Yes | QMessageBox::No);
+			}
+			else {
+				reply = m_unattendedReOrthoExisting ? QMessageBox::Yes : QMessageBox::No;
+			}
 
 			processAll = (reply == QMessageBox::Yes);
 			PROJECT_LOG_INFO(m_imagePS->CurrentConfig, QString::fromLocal8Bit("真彩色转换: 用户选择不覆盖已有成果文件,已存在:总和 , ") + QString::number(duplicateCount) + " : " + QString::number(tmpimageInterPath.size()));
@@ -8150,7 +8547,7 @@ void SystemConfig::TrueColorConversion(QStringList imagePath)
 			addChildNode("FineStatistical", QVariant(FineStatisticalP).toString());
 
 			// 保存XML文件
-			QString xmlPath = outputDir + "/" + "PSImageOutByteCmd" + QString::number(PSindex) + QString::fromLocal8Bit(".xml");
+			QString xmlPath = PublicFunctions::buildImageOutputPath(outputDir, filename.key(), QString(), "xml");
 			QFile file(xmlPath);
 			if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
 				qDebug() << "Failed to open file for writing";
@@ -8218,7 +8615,7 @@ void SystemConfig::ImageColorCorrection(QStringList imagePath)
 		return;
 	}
 
-	if (!m_imagePS->getWorkProcessflag()) {
+	if (!m_imagePS->getWorkProcessflag() && !m_unattendedMode) {
 		// 使用封装后的函数显示界面并等待用户确认 
 		int result = showFunctionAndWait(QString::fromLocal8Bit("影像匀色"));
 
@@ -8250,6 +8647,7 @@ void SystemConfig::ImageColorCorrection(QStringList imagePath)
 
 	// 检查输出目录中是否已存在同名文件
 	QString dodgingDir = projectdir + QString::fromLocal8Bit("Dodging") + "/";
+	imagePath = checkDuplicateImageNames(imagePath, QString::fromLocal8Bit("影像匀色"));
 	int duplicateCount = 0;
 	QVector<bool> isDuplicate(imagePath.size(), false);
 
@@ -8268,10 +8666,16 @@ void SystemConfig::ImageColorCorrection(QStringList imagePath)
 	QStringList filteredImagePath;
 
 	if (duplicateCount > 0) {
-		QMessageBox::StandardButton reply = QMessageBox::question(nullptr,
-			QString::fromLocal8Bit("文件已存在"),
-			QString::fromLocal8Bit("已经存在%1个匀色成果，是否重新匀色?").arg(duplicateCount),
-			QMessageBox::Yes | QMessageBox::No);
+		QMessageBox::StandardButton reply = QMessageBox::Yes;
+		if (!m_unattendedMode) {
+			reply = QMessageBox::question(nullptr,
+				QString::fromLocal8Bit("文件已存在"),
+				QString::fromLocal8Bit("已经存在%1个匀色成果，是否重新匀色?").arg(duplicateCount),
+				QMessageBox::Yes | QMessageBox::No);
+		}
+		else {
+			reply = m_unattendedReOrthoExisting ? QMessageBox::Yes : QMessageBox::No;
+		}
 
 		processAll = (reply == QMessageBox::Yes);
 
@@ -8446,6 +8850,11 @@ void SystemConfig::ImageColorCorrection(QStringList imagePath)
 		// 2. 进程结束时自动显示 
 		connect(process1, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
 			[=](int exitCode, QProcess::ExitStatus status) {
+			reportLogErrorsIfAny(QFileInfo(freeXmlPath).absolutePath() + "/" + QFileInfo(freeXmlPath).completeBaseName() + ".log",
+				QString::fromLocal8Bit("影像匀色"),
+				QString::fromLocal8Bit("系数计算"),
+				operatorDisplayNameFromPath(authCmd));
+
 			m_systemProcesses.removeOne(process1);
 			QDateTime endTime = QDateTime::currentDateTime();
 			logEdit->append(QString::fromLocal8Bit("****结束时间：") + endTime.toString(QString::fromLocal8Bit("hh时mm分ss秒")));
@@ -8568,7 +8977,7 @@ void SystemConfig::ImageMosaic(QStringList imagePath)
 		return;
 	}
 
-	if (!m_imagePS->getWorkProcessflag()) {
+	if (!m_imagePS->getWorkProcessflag() && !m_unattendedMode) {
 		// 使用封装后的函数显示界面并等待用户确认 
 		int result = showFunctionAndWait(QString::fromLocal8Bit("影像镶嵌"));
 
@@ -8590,11 +8999,16 @@ void SystemConfig::ImageMosaic(QStringList imagePath)
 	bool mosaicExists = QFile::exists(mosaicTif) || QFile::exists(mosaicImg);
 
 	if (mosaicExists) {
-		QMessageBox::StandardButton reply;
-		reply = QMessageBox::question(nullptr,
-			QString::fromLocal8Bit("镶嵌成果已存在"),
-			QString::fromLocal8Bit("已经存在镶嵌成果，是否重新转换?"),
-			QMessageBox::Yes | QMessageBox::No);
+		QMessageBox::StandardButton reply = QMessageBox::Yes;
+		if (!m_unattendedMode) {
+			reply = QMessageBox::question(nullptr,
+				QString::fromLocal8Bit("镶嵌成果已存在"),
+				QString::fromLocal8Bit("已经存在镶嵌成果，是否重新转换?"),
+				QMessageBox::Yes | QMessageBox::No);
+		}
+		else {
+			reply = m_unattendedReOrthoExisting ? QMessageBox::Yes : QMessageBox::No;
+		}
 
 		if (reply == QMessageBox::No) {
 			ModelMutex.unlock();
@@ -8679,6 +9093,11 @@ void SystemConfig::ImageMosaic(QStringList imagePath)
 	// 2. 进程结束时自动显示 
 	connect(process1, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
 		[=](int exitCode, QProcess::ExitStatus status) {
+		reportLogErrorsIfAny(projectdir + QString::fromLocal8Bit("Mosaic") + "/mosaiclist.log",
+			QString::fromLocal8Bit("影像镶嵌"),
+			QString::fromLocal8Bit("解算"),
+			operatorDisplayNameFromPath(authCmd));
+
 		completedTasks.fetchAndAddOrdered(1);  // 原子递增
 		m_systemProcesses.removeOne(process1);
 		completedTasks.store(0);
@@ -8702,7 +9121,7 @@ void SystemConfig::SmartMosaic(QStringList imagePath, QStringList CropFilePath)
 		return;
 	}
 
-	if (!m_imagePS->getWorkProcessflag()) {
+	if (!m_imagePS->getWorkProcessflag() && !m_unattendedMode) {
 		// 使用封装后的函数显示界面并等待用户确认 
 		int result = showFunctionAndWait(QString::fromLocal8Bit("智能镶嵌"));
 
@@ -8726,11 +9145,16 @@ void SystemConfig::SmartMosaic(QStringList imagePath, QStringList CropFilePath)
 	bool mosaicExists = QFile::exists(mosaicTif) || QFile::exists(mosaicImg)|| QFile::exists(mosaicTif_index)|| QFile::exists(mosaicImg_index);
 
 	if (mosaicExists) {
-		QMessageBox::StandardButton reply;
-		reply = QMessageBox::question(nullptr,
-			QString::fromLocal8Bit("镶嵌成果已存在"),
-			QString::fromLocal8Bit("已经存在镶嵌成果，是否重新转换?"),
-			QMessageBox::Yes | QMessageBox::No);
+		QMessageBox::StandardButton reply = QMessageBox::Yes;
+		if (!m_unattendedMode) {
+			reply = QMessageBox::question(nullptr,
+				QString::fromLocal8Bit("镶嵌成果已存在"),
+				QString::fromLocal8Bit("已经存在镶嵌成果，是否重新转换?"),
+				QMessageBox::Yes | QMessageBox::No);
+		}
+		else {
+			reply = m_unattendedReOrthoExisting ? QMessageBox::Yes : QMessageBox::No;
+		}
 
 		if (reply == QMessageBox::No) {
 			ModelMutex.unlock();
@@ -8850,11 +9274,16 @@ void SystemConfig::QuickMosaic(QStringList imagePath)
 	bool mosaicExists = QFile::exists(mosaicTif) || QFile::exists(mosaicImg) || QFile::exists(mosaicBil);
 
 	if (mosaicExists) {
-		QMessageBox::StandardButton reply;
-		reply = QMessageBox::question(nullptr,
-			QString::fromLocal8Bit("镶嵌成果已存在"),
-			QString::fromLocal8Bit("已经存在镶嵌成果，是否重新转换?"),
-			QMessageBox::Yes | QMessageBox::No);
+		QMessageBox::StandardButton reply = QMessageBox::Yes;
+		if (!m_unattendedMode) {
+			reply = QMessageBox::question(nullptr,
+				QString::fromLocal8Bit("镶嵌成果已存在"),
+				QString::fromLocal8Bit("已经存在镶嵌成果，是否重新转换?"),
+				QMessageBox::Yes | QMessageBox::No);
+		}
+		else {
+			reply = m_unattendedReOrthoExisting ? QMessageBox::Yes : QMessageBox::No;
+		}
 
 		if (reply == QMessageBox::No) {
 			ModelMutex.unlock();
@@ -8968,6 +9397,11 @@ void SystemConfig::QuickMosaic(QStringList imagePath)
 	// 2. 进程结束时自动显示 
 	connect(process1, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
 		[=](int exitCode, QProcess::ExitStatus status) {
+		reportLogErrorsIfAny(QFileInfo(xmlPath).absolutePath() + "/" + QFileInfo(xmlPath).completeBaseName() + ".log",
+			QString::fromLocal8Bit("快速镶嵌"),
+			QString::fromLocal8Bit("解算"),
+			operatorDisplayNameFromPath(authCmd));
+
 		completedTasks.fetchAndAddOrdered(1);  // 原子递增
 		m_systemProcesses.removeOne(process1);
 		completedTasks.store(0);
@@ -9097,6 +9531,11 @@ void SystemConfig::ExcuteExetopo(QString mosaicListFile, QString mosaicToopfile,
 		// 2. 进程结束时自动显示 
 		connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
 			[=](int exitCode, QProcess::ExitStatus status) {
+			reportLogErrorsIfAny(QFileInfo(filePath).absolutePath() + "/" + QFileInfo(filePath).completeBaseName() + ".log",
+				QString::fromLocal8Bit("智能镶嵌"),
+				QString::fromLocal8Bit("镶嵌线生成"),
+				operatorDisplayNameFromPath(authCmd));
+
 			m_systemProcesses.removeOne(process);
 			QDateTime endTime = QDateTime::currentDateTime();
 			PROJECT_LOG_INFO(m_imagePS->CurrentConfig, QString::fromLocal8Bit("生成镶嵌线结束时间: ") + endTime.toString(QString::fromLocal8Bit("hh时mm分ss秒")));
@@ -9233,122 +9672,268 @@ void SystemConfig::ExcuteExeMuchXQMosaicX(QStringList imagePath, QString mosaicT
 	//m_taskQueue.clear();
 	//m_runningProcesses.store(0);
 	//m_completedTasks.store(0);
-	// 初始化处理 
-	if (SmartMosaiccurrentIndex == 0) {
-		ExcuteExeMuchXQMosaicXmlFiles.clear();
-		QObject::disconnect(this, &SystemConfig::intersectCmdFinished, nullptr, nullptr);
+	ExcuteExeMuchXQMosaicXmlFiles.clear();
 
-		// 建立新连接 - 每次IntersectCmd完成后处理 
-		QObject::connect(this, &SystemConfig::intersectCmdFinished, this, [=]() {
+	// ====== 共享的消费者 lambda（从原 intersectCmdFinished handler 提取出来） ======
+	auto processResultForIndex = [&](int index) {
+		QString txtPath = projectdir + QString::fromLocal8Bit("SmartMosaic") + "/" + "TargetFile"
+			+ QString::number(index) + QString::fromLocal8Bit("_SmartMosaic.txt");
 
-			QString mosaicListFile = IntersectCmdPaths[0];
-			QString outputFilePath = projectdir + QString::fromLocal8Bit("SmartMosaic") + "/" + "SmartMosaicList_" + QString::number(SmartMosaiccurrentIndex) + QString::fromLocal8Bit(".txt");  // 输出文件路径 
+		QString outputFilePath = projectdir + QString::fromLocal8Bit("SmartMosaic") + "/" + "SmartMosaicList_" + QString::number(index) + QString::fromLocal8Bit(".txt");  // 输出文件路径 
 
-			// 同时打开输入文件和输出文件
-			QFile targetFile(mosaicListFile);
-			QFile outputFile(outputFilePath);
+		// 同时打开输入文件和输出文件
+		QFile targetFile(txtPath);
+		QFile outputFile(outputFilePath);
 
-			if (!targetFile.open(QIODevice::ReadOnly | QIODevice::Text)) {
-				PROJECT_LOG_ERROR(m_imagePS->CurrentConfig, QString::fromLocal8Bit("无法打开分幅智能镶嵌求交成果文件..."));
+		if (!targetFile.open(QIODevice::ReadOnly | QIODevice::Text)) {
+			PROJECT_LOG_ERROR(m_imagePS->CurrentConfig, QString::fromLocal8Bit("无法打开分幅智能镶嵌求交成果文件..."));
+			return;
+		}
 
-				//qWarning() << u8"无法打开目标文件:" << targetFile.errorString();
-				return;
-			}
-
-			if (!outputFile.open(QIODevice::WriteOnly | QIODevice::Text)) {
-				PROJECT_LOG_ERROR(m_imagePS->CurrentConfig, QString::fromLocal8Bit("无法创建分幅智能镶嵌影像列表文件..."));
-
-				//qWarning() << u8"无法创建输出文件:" << outputFile.errorString();
-				targetFile.close();
-				return;
-			}
-
-			QTextStream in(&targetFile);
-			QTextStream out(&outputFile);
-			out.setCodec("ANSI");  // 设置编码
-
-			int lineCount = 0;
-			int totalLines = 0;
-
-			while (!in.atEnd()) {
-				QString line = in.readLine().trimmed();
-				lineCount++;
-
-				// 第一行是文件总数（跳过不写入）
-				if (lineCount == 1) {
-					totalLines = line.toInt();
-					continue;
-				}
-				// 写入SmartMosaicList.txt （每行一个路径）
-				out << line << "\n";
-			}
-
-			// 关闭文件
+		if (!outputFile.open(QIODevice::WriteOnly | QIODevice::Text)) {
+			PROJECT_LOG_ERROR(m_imagePS->CurrentConfig, QString::fromLocal8Bit("无法创建分幅智能镶嵌影像列表文件..."));
 			targetFile.close();
-			outputFile.close();
+			return;
+		}
 
-			// 验证写入结果 
-			if (QFileInfo(outputFilePath).size() == 0) {
-				PROJECT_LOG_ERROR(m_imagePS->CurrentConfig, QString::fromLocal8Bit("分幅智能镶嵌影像列表文件写入失败,文件为空..."));
+		QTextStream in(&targetFile);
+		QTextStream out(&outputFile);
+		out.setCodec("ANSI");  // 设置编码
 
-				//qWarning() << u8"输出文件写入失败，文件为空";
+		int lineCount = 0;
+		int totalLines = 0;
+
+		while (!in.atEnd()) {
+			QString line = in.readLine().trimmed();
+			lineCount++;
+
+			// 第一行是文件总数（跳过不写入）
+			if (lineCount == 1) {
+				totalLines = line.toInt();
+				continue;
 			}
+			// 写入SmartMosaicList.txt （每行一个路径）
+			out << line << "\n";
+		}
 
-			// 处理当前索引对应的结果
-			QString filePath = projectdir + "SmartMosaic/SmartMosaicList_" + QString::number(SmartMosaiccurrentIndex) + ".task";
-			QString outfilePath = projectdir + "SmartMosaic" + "/" + "SmartMosaic_" + QString::number(SmartMosaiccurrentIndex) + outfiletype;
-			QFile file1(filePath);
-			if (!file1.open(QIODevice::WriteOnly | QIODevice::Text)) {
-				PROJECT_LOG_ERROR(m_imagePS->CurrentConfig, QString::fromLocal8Bit("创建分幅智能镶嵌任务单失败"));
+		// 关闭文件
+		targetFile.close();
+		outputFile.close();
 
-				//qWarning() << "无法打开文件:" << file1.errorString();
-				return;
-			}
+		// 验证写入结果 
+		if (QFileInfo(outputFilePath).size() == 0) {
+			PROJECT_LOG_ERROR(m_imagePS->CurrentConfig, QString::fromLocal8Bit("分幅智能镶嵌影像列表文件写入失败,文件为空..."));
+		}
 
-			QTextStream out1(&file1);
-			out1.setCodec("ANSI");   // 设置编码 
-			QString mosaicToopFilepath = filePaths[SmartMosaiccurrentIndex];
-			if (MultipleClippingVectorsShare)
-			{
-				out1 << "mosaicListFile:" << outputFilePath << "\n"
-					<< "mosaicResult:" << outfilePath << "\n"
-					<< "extentShpFile:" << mosaicToopFilepath << "\n"
-					<< "mosaicToopFile:" << mosaicToopfile << "\n"
-					<< "gsd:" << QString::number(gsd, 'f', 6) << "\n"
-					<< "createPyd:" << createPyd << "\n"
-					<< "FindLine:" << FindLine << "\n"
-					<< "ExtentIsEnvelope:" << ExtentIsEnvelope << "\n"
-					<< "resampleMethod:" << resampleMethod << "\n"
-					<< "GenLineOnly:" << GenLineOnly << "\n"
-					<< "smallOverlap:" << smallOverlap << "\n"
-					<< "bufferWidth:" << bufferWidth << "\n"
-					<< "PrecisedMosaicLine:" << PrecisedMosaicLine << "\n";
-			}
-			else
-			{
-				out1 << "mosaicListFile:" << outputFilePath << "\n"
-					<< "mosaicResult:" << outfilePath << "\n"
-					<< "extentShpFile:" << mosaicToopFilepath << "\n"
-					<< "gsd:" << QString::number(gsd, 'f', 6) << "\n"
-					<< "createPyd:" << createPyd << "\n"
-					<< "FindLine:" << FindLine << "\n"
-					<< "ExtentIsEnvelope:" << ExtentIsEnvelope << "\n"
-					<< "resampleMethod:" << resampleMethod << "\n"
-					<< "GenLineOnly:" << GenLineOnly << "\n"
-					<< "smallOverlap:" << smallOverlap << "\n"
-					<< "bufferWidth:" << bufferWidth << "\n"
-					<< "PrecisedMosaicLine:" << PrecisedMosaicLine << "\n";
-			}
+		// 处理当前索引对应的结果
+		QString filePath = projectdir + "SmartMosaic/SmartMosaicList_" + QString::number(index) + ".task";
+		QString outfilePath = projectdir + "SmartMosaic" + "/" + "SmartMosaic_" + QString::number(index) + outfiletype;
+		QFile file1(filePath);
+		if (!file1.open(QIODevice::WriteOnly | QIODevice::Text)) {
+			PROJECT_LOG_ERROR(m_imagePS->CurrentConfig, QString::fromLocal8Bit("创建分幅智能镶嵌任务单失败"));
+			return;
+		}
 
-			file1.close();
+		QTextStream out1(&file1);
+		out1.setCodec("ANSI");   // 设置编码 
+		QString mosaicToopFilepath = filePaths[index];
+		if (MultipleClippingVectorsShare)
+		{
+			out1 << "mosaicListFile:" << outputFilePath << "\n"
+				<< "mosaicResult:" << outfilePath << "\n"
+				<< "extentShpFile:" << mosaicToopFilepath << "\n"
+				<< "mosaicToopFile:" << mosaicToopfile << "\n"
+				<< "gsd:" << QString::number(gsd, 'f', 6) << "\n"
+				<< "createPyd:" << createPyd << "\n"
+				<< "FindLine:" << FindLine << "\n"
+				<< "ExtentIsEnvelope:" << ExtentIsEnvelope << "\n"
+				<< "resampleMethod:" << resampleMethod << "\n"
+				<< "GenLineOnly:" << GenLineOnly << "\n"
+				<< "smallOverlap:" << smallOverlap << "\n"
+				<< "bufferWidth:" << bufferWidth << "\n"
+				<< "PrecisedMosaicLine:" << PrecisedMosaicLine << "\n";
+		}
+		else
+		{
+			out1 << "mosaicListFile:" << outputFilePath << "\n"
+				<< "mosaicResult:" << outfilePath << "\n"
+				<< "extentShpFile:" << mosaicToopFilepath << "\n"
+				<< "gsd:" << QString::number(gsd, 'f', 6) << "\n"
+				<< "createPyd:" << createPyd << "\n"
+				<< "FindLine:" << FindLine << "\n"
+				<< "ExtentIsEnvelope:" << ExtentIsEnvelope << "\n"
+				<< "resampleMethod:" << resampleMethod << "\n"
+				<< "GenLineOnly:" << GenLineOnly << "\n"
+				<< "smallOverlap:" << smallOverlap << "\n"
+				<< "bufferWidth:" << bufferWidth << "\n"
+				<< "PrecisedMosaicLine:" << PrecisedMosaicLine << "\n";
+		}
 
-			if (!filePath.isEmpty()) {
-				ExcuteExeMuchXQMosaicXmlFiles.append(filePath);
-			}
+		file1.close();
 
-			// 处理下一个图像 
-			SmartMosaiccurrentIndex++;
-			if (SmartMosaiccurrentIndex < filePaths.size()) {
+		if (!filePath.isEmpty()) {
+			ExcuteExeMuchXQMosaicXmlFiles.append(filePath);
+		}
+	};
+
+	if (ui.intersect_useEngineCheckBox->isChecked()) {
+		// ======== 自研引擎路径 ========
+		ImageIntersectConfig cfg = ImageIntersectConfig::load(projectdir);
+		ImageIntersectEngine engine(projectdir, cfg);
+		QMap<QString, QStringList> ignoreMap;
+		QString err;
+		if (!engine.ensureIntersections(filePaths, SmartMosaiclocalInputPaths,
+				QString::fromLocal8Bit("SmartMosaic"), ignoreMap, nullptr, nullptr)) {
+			PROJECT_LOG_ERROR(m_imagePS->CurrentConfig, QString::fromLocal8Bit("智能镶嵌: 自研引擎求交失败"));
+			emit FunctionAbnormalExit(QString::fromLocal8Bit("智能镶嵌"));
+			return;
+		}
+		engine.writeLegacyLists(projectdir + QString::fromLocal8Bit("SmartMosaic"),
+			true, filePaths, QString::fromLocal8Bit("SmartMosaic"), &err);
+
+		// 手动循环逐个处理，等价于原生逐对 IntersectCmd 的消费者触发
+		for (int i = 0; i < filePaths.size(); ++i) {
+			processResultForIndex(i);
+		}
+		SmartMosaiccurrentIndex = 0;
+		emit allIntersectCmdsFinished();
+	}
+	else {
+		// ======== 原生路径：完全不动 ========
+		// 初始化处理 
+		if (SmartMosaiccurrentIndex == 0) {
+			QObject::disconnect(this, &SystemConfig::intersectCmdFinished, nullptr, nullptr);
+
+			// 建立新连接 - 每次IntersectCmd完成后处理 
+			QObject::connect(this, &SystemConfig::intersectCmdFinished, this, [=]() {
+
+				QString mosaicListFile = IntersectCmdPaths[0];
+				QString outputFilePath = projectdir + QString::fromLocal8Bit("SmartMosaic") + "/" + "SmartMosaicList_" + QString::number(SmartMosaiccurrentIndex) + QString::fromLocal8Bit(".txt");  // 输出文件路径 
+
+				// 同时打开输入文件和输出文件
+				QFile targetFile(mosaicListFile);
+				QFile outputFile(outputFilePath);
+
+				if (!targetFile.open(QIODevice::ReadOnly | QIODevice::Text)) {
+					PROJECT_LOG_ERROR(m_imagePS->CurrentConfig, QString::fromLocal8Bit("无法打开分幅智能镶嵌求交成果文件..."));
+
+					//qWarning() << u8"无法打开目标文件:" << targetFile.errorString();
+					return;
+				}
+
+				if (!outputFile.open(QIODevice::WriteOnly | QIODevice::Text)) {
+					PROJECT_LOG_ERROR(m_imagePS->CurrentConfig, QString::fromLocal8Bit("无法创建分幅智能镶嵌影像列表文件..."));
+
+					//qWarning() << u8"无法创建输出文件:" << outputFile.errorString();
+					targetFile.close();
+					return;
+				}
+
+				QTextStream in(&targetFile);
+				QTextStream out(&outputFile);
+				out.setCodec("ANSI");  // 设置编码
+
+				int lineCount = 0;
+				int totalLines = 0;
+
+				while (!in.atEnd()) {
+					QString line = in.readLine().trimmed();
+					lineCount++;
+
+					// 第一行是文件总数（跳过不写入）
+					if (lineCount == 1) {
+						totalLines = line.toInt();
+						continue;
+					}
+					// 写入SmartMosaicList.txt （每行一个路径）
+					out << line << "\n";
+				}
+
+				// 关闭文件
+				targetFile.close();
+				outputFile.close();
+
+				// 验证写入结果 
+				if (QFileInfo(outputFilePath).size() == 0) {
+					PROJECT_LOG_ERROR(m_imagePS->CurrentConfig, QString::fromLocal8Bit("分幅智能镶嵌影像列表文件写入失败,文件为空..."));
+
+					//qWarning() << u8"输出文件写入失败，文件为空";
+				}
+
+				// 处理当前索引对应的结果
+				QString filePath = projectdir + "SmartMosaic/SmartMosaicList_" + QString::number(SmartMosaiccurrentIndex) + ".task";
+				QString outfilePath = projectdir + "SmartMosaic" + "/" + "SmartMosaic_" + QString::number(SmartMosaiccurrentIndex) + outfiletype;
+				QFile file1(filePath);
+				if (!file1.open(QIODevice::WriteOnly | QIODevice::Text)) {
+					PROJECT_LOG_ERROR(m_imagePS->CurrentConfig, QString::fromLocal8Bit("创建分幅智能镶嵌任务单失败"));
+
+					//qWarning() << "无法打开文件:" << file1.errorString();
+					return;
+				}
+
+				QTextStream out1(&file1);
+				out1.setCodec("ANSI");   // 设置编码 
+				QString mosaicToopFilepath = filePaths[SmartMosaiccurrentIndex];
+				if (MultipleClippingVectorsShare)
+				{
+					out1 << "mosaicListFile:" << outputFilePath << "\n"
+						<< "mosaicResult:" << outfilePath << "\n"
+						<< "extentShpFile:" << mosaicToopFilepath << "\n"
+						<< "mosaicToopFile:" << mosaicToopfile << "\n"
+						<< "gsd:" << QString::number(gsd, 'f', 6) << "\n"
+						<< "createPyd:" << createPyd << "\n"
+						<< "FindLine:" << FindLine << "\n"
+						<< "ExtentIsEnvelope:" << ExtentIsEnvelope << "\n"
+						<< "resampleMethod:" << resampleMethod << "\n"
+						<< "GenLineOnly:" << GenLineOnly << "\n"
+						<< "smallOverlap:" << smallOverlap << "\n"
+						<< "bufferWidth:" << bufferWidth << "\n"
+						<< "PrecisedMosaicLine:" << PrecisedMosaicLine << "\n";
+				}
+				else
+				{
+					out1 << "mosaicListFile:" << outputFilePath << "\n"
+						<< "mosaicResult:" << outfilePath << "\n"
+						<< "extentShpFile:" << mosaicToopFilepath << "\n"
+						<< "gsd:" << QString::number(gsd, 'f', 6) << "\n"
+						<< "createPyd:" << createPyd << "\n"
+						<< "FindLine:" << FindLine << "\n"
+						<< "ExtentIsEnvelope:" << ExtentIsEnvelope << "\n"
+						<< "resampleMethod:" << resampleMethod << "\n"
+						<< "GenLineOnly:" << GenLineOnly << "\n"
+						<< "smallOverlap:" << smallOverlap << "\n"
+						<< "bufferWidth:" << bufferWidth << "\n"
+						<< "PrecisedMosaicLine:" << PrecisedMosaicLine << "\n";
+				}
+
+				file1.close();
+
+				if (!filePath.isEmpty()) {
+					ExcuteExeMuchXQMosaicXmlFiles.append(filePath);
+				}
+
+				// 处理下一个图像 
+				SmartMosaiccurrentIndex++;
+				if (SmartMosaiccurrentIndex < filePaths.size()) {
+
+					QStringList remainingPaths;
+					remainingPaths.append(filePaths[SmartMosaiccurrentIndex]);
+
+					if (!remainingPaths.isEmpty()) {
+						IntersectCmd(SmartMosaiclocalInputPaths, remainingPaths, QString::fromLocal8Bit("SmartMosaic"), QString::fromLocal8Bit("SmartMosaic"));
+					}
+				}
+				else {
+					QObject::disconnect(this, &SystemConfig::intersectCmdFinished, nullptr, nullptr);
+					// 所有处理完成，重置索引 
+					SmartMosaiccurrentIndex = 0;
+					emit allIntersectCmdsFinished(); // 发射所有处理完成的信号 
+				}
+
+			});
+
+			// 开始处理第一个图像
+			if (!SmartMosaiclocalInputPaths.empty()) {
 
 				QStringList remainingPaths;
 				remainingPaths.append(filePaths[SmartMosaiccurrentIndex]);
@@ -9356,24 +9941,6 @@ void SystemConfig::ExcuteExeMuchXQMosaicX(QStringList imagePath, QString mosaicT
 				if (!remainingPaths.isEmpty()) {
 					IntersectCmd(SmartMosaiclocalInputPaths, remainingPaths, QString::fromLocal8Bit("SmartMosaic"), QString::fromLocal8Bit("SmartMosaic"));
 				}
-			}
-			else {
-				QObject::disconnect(this, &SystemConfig::intersectCmdFinished, nullptr, nullptr);
-				// 所有处理完成，重置索引 
-				SmartMosaiccurrentIndex = 0;
-				emit allIntersectCmdsFinished(); // 发射所有处理完成的信号 
-			}
-
-		});
-
-		// 开始处理第一个图像
-		if (!SmartMosaiclocalInputPaths.empty()) {
-
-			QStringList remainingPaths;
-			remainingPaths.append(filePaths[SmartMosaiccurrentIndex]);
-
-			if (!remainingPaths.isEmpty()) {
-				IntersectCmd(SmartMosaiclocalInputPaths, remainingPaths, QString::fromLocal8Bit("SmartMosaic"), QString::fromLocal8Bit("SmartMosaic"));
 			}
 		}
 	}
@@ -9476,6 +10043,11 @@ void SystemConfig::ExcuteExeCutVector(QString imagePath, QString OutputDir, QStr
 	// 2. 进程结束时自动显示 
 	connect(process1, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
 		[=](int exitCode, QProcess::ExitStatus status) {
+		reportLogErrorsIfAny(QFileInfo(xmlPath).absolutePath() + "/" + QFileInfo(xmlPath).completeBaseName() + ".log",
+			QString::fromLocal8Bit("裁切矢量"),
+			QString::fromLocal8Bit("解算"),
+			operatorDisplayNameFromPath(authCmd));
+
 		m_systemProcesses.removeOne(process1);
 		emit ExcuteExeCutVectorFinished();
 		process1->deleteLater(); // 安全释放内存
@@ -9502,6 +10074,8 @@ void SystemConfig::ProjectionTransformation(QStringList imagePath)
 
 	setProjectdir();
 	logEdit->append(QString::fromLocal8Bit("****投影转换****"));
+
+	imagePath = checkDuplicateImageNames(imagePath, QString::fromLocal8Bit("投影转换"));
 
 	int ResultImageFileTypenum = ui.projectChange_resultFormatBox->currentIndex();
 	QString ResultImageFileType;
@@ -9645,6 +10219,8 @@ void SystemConfig::FormatConversion(QStringList imagePath)
 
 	setProjectdir();
 	logEdit->append(QString::fromLocal8Bit("****格式转换****"));
+
+	imagePath = checkDuplicateImageNames(imagePath, QString::fromLocal8Bit("格式转换"));
 
 	int ResultImageFileTypenum = ui.resultType_Box->currentIndex();
 	QString ResultImageFileType;
@@ -9801,14 +10377,27 @@ void SystemConfig::ImageAbsPositPrecCheck(QStringList DEMReferencefilename, QStr
 	setProjectdir();
 	logEdit->append(QString::fromLocal8Bit("****绝对定位精度质检****"));
 
-	// 使用成员变量替代局部变量跟踪任务状态 
-	m_currentControlPointsTask = 0;
+	if (ui.intersect_useEngineCheckBox->isChecked()) {
+		// 自研引擎：一次跑完 DOM + DEM 求交，省去两次原生算子调用的状态机开销
+		prepareIntersectionResults(SatelliteImagefilename, DOMReferencefilename, DEMReferencefilename,
+			projectdir + QString::fromLocal8Bit("PrecisionCheck"), true,
+			QString::fromLocal8Bit("绝对定位精度质检"));
+
+		// 引擎已生成 <影像名>_DOM.txt 与 <影像名>_DEM.txt，
+		// 直接跳到 executeNextTask 的 case 2（消费者阶段）
+		m_currentControlPointsTask = 2;
+	}
+	else {
+		// 原生算子路径：从 case 0 开始，经 DEM→DOM 两次 IntersectCmd 后进入 case 2
+		m_currentControlPointsTask = 0;
+	}
 
 	// 使用QPointer确保安全访问 
 	QPointer<SystemConfig> self(this);
 
 	// 定义任务执行函数 
-	auto executeNextTask = [self, DEMReferencefilename, DOMReferencefilename, SatelliteImagefilename, &AbsPositPrecCheckPath]() {
+	std::function<void()> executeNextTask;
+	executeNextTask = [&executeNextTask, self, DEMReferencefilename, DOMReferencefilename, SatelliteImagefilename, &AbsPositPrecCheckPath]() {
 		if (!self) return;
 
 		// 将连接对象声明为共享指针，使其能在Lambda中捕获 
@@ -9821,343 +10410,350 @@ void SystemConfig::ImageAbsPositPrecCheck(QStringList DEMReferencefilename, QStr
 		switch (self->m_currentControlPointsTask) {
 		case 0: // 第一个任务 
 			connectors->conn1 = QObject::connect(self.data(), &SystemConfig::intersectCmdFinished, self.data(),
-				[self, DEMReferencefilename, DOMReferencefilename, SatelliteImagefilename, &AbsPositPrecCheckPath, connectors]() {
+				[&, self, DEMReferencefilename, DOMReferencefilename, SatelliteImagefilename, &AbsPositPrecCheckPath, connectors]() {
 				if (!self) return;
 				QObject::disconnect(connectors->conn1);
 				self->m_currentControlPointsTask++;
 
 				// 第二个任务
 				connectors->conn2 = QObject::connect(self.data(), &SystemConfig::intersectCmdFinished, self.data(),
-					[self, DOMReferencefilename, SatelliteImagefilename, &AbsPositPrecCheckPath, connectors]() {
+					[&, self, DOMReferencefilename, SatelliteImagefilename, &AbsPositPrecCheckPath, connectors]() {
 					if (!self) return;
 					QObject::disconnect(connectors->conn2);
 					self->m_currentControlPointsTask++;
-
-					int BlkSizeXnum = self->ui.lineEdit_10->text().toInt();
-					int BlkSizeYnum = self->ui.lineEdit_11->text().toInt();
-					int numOfBlksX = self->ui.lineEdit_6->text().toInt();
-					int numOfBlksY = self->ui.lineEdit_7->text().toInt();
-					int searchRANGEX = self->ui.lineEdit_8->text().toInt();
-					int searchRANGEY = self->ui.lineEdit_9->text().toInt();
-					int BandIndexwait = self->ui.imageMatch_waitMatchDataBandBox->currentIndex();
-					int BandIndexreference = self->ui.imageMatch_referenceDataBandBox->currentIndex();
-					int currentIndex = self->ui.imageMatch_controlMatchModeBox->currentIndex();
-					bool tickPoint = self->ui.checkBox_5->isChecked();
-					double tickPointThrehold = self->ui.lineEdit_22->text().toDouble();
-
-					if (currentIndex == -1 || BandIndexwait == -1 || BandIndexreference == -1)
-					{
-						self->logEdit->append(QString::fromLocal8Bit("****请完成绝对定位精度质检系统配置!!!"));
-						emit self->FunctionAbnormalExit(QString::fromLocal8Bit("绝对定位精度质检"));
-						self->ModelMutex.unlock();
-						return;
-					}
-
-					int index = 0;
-					int index1 = 0;
-					int indexDOM = 0;
-					bool firstExecution = true;
-					QDateTime startTime;
-					int totalTasks = 0;
-					AbsPositPrecCheckPath.clear();
-
-					if (SatelliteImagefilename.empty())
-					{
-						self->ModelMutex.unlock();
-						emit self->FunctionAbnormalExit(QString::fromLocal8Bit("绝对定位精度质检"));
-						return;
-					}
-
-					// 计算总任务数   
-					for (auto data : SatelliteImagefilename) {
-						QStringList DOMpaths;
-						QString filePathDOM = (self->projectdir + "PrecisionCheck" + "/" + "TargetFile" + QString::number(index1) + QString::fromLocal8Bit("_") + QString::fromLocal8Bit("DOM") + ".txt");
-						QFile fileTXTDOM(filePathDOM);
-
-						if (!fileTXTDOM.open(QIODevice::ReadOnly | QIODevice::Text)) {
-							qDebug() << "Failed to open file:" + filePathDOM;
-							self->ModelMutex.unlock();
-							emit self->FunctionAbnormalExit(QString::fromLocal8Bit("绝对定位精度质检"));
-							return;
-						}
-						QTextStream inDOM(&fileTXTDOM);
-						int lineNumberDOM = 0;
-						while (!inDOM.atEnd()) {
-							QString line = inDOM.readLine().trimmed();
-							lineNumberDOM++;
-							// 跳过第一行（数字行）
-							if (lineNumberDOM == 1) {
-								continue;
-							}
-							// 从第二行开始读取路径
-							if (!line.isEmpty()) {
-								DOMpaths.append(line);
-							}
-						}
-						fileTXTDOM.close();
-						totalTasks += DOMpaths.size();
-
-						index1++;
-					}
-					index1 = 0;
-					// 初始化成员变量
-					self->m_taskQueue.clear();
-					self->m_runningProcesses.store(0);
-					self->m_completedTasks.store(0);
-					self->m_startTime = QDateTime();
-					self->m_totalTasks = totalTasks; // 保存总任务数
-
-						// 确定操作程序名称
-					QString operatorName;
-					int tmpindex = currentIndex;
-#ifdef Q_OS_LINUX 
-					switch (tmpindex) {
-					case 0: case 1:
-						operatorName = m_imagePS->appDirPath + QString::fromLocal8Bit("/Software/DsmMatch_64/PSGcpMatchMM.x");
-						break;
-					case 2:
-						operatorName = m_imagePS->appDirPath + QString::fromLocal8Bit("/Software/DsmMatch_64/PSGcpMatchMM.x");
-						currentIndex = 4;
-						break;
-					case 3:
-						operatorName = m_imagePS->appDirPath + QString::fromLocal8Bit("/Software/DsmMatch_64/PSGcpMatchMM.x");
-						currentIndex = 5;
-						break;
-					case 4:
-						operatorName = m_imagePS->appDirPath + QString::fromLocal8Bit("/Software/DsmMatch_64/PSGcpMatchMM.x");
-						currentIndex = 6;
-						break;
-					default:
-						self->ModelMutex.unlock();
-						emit self->FunctionAbnormalExit(QString::fromLocal8Bit("绝对定位精度质检"));
-						return;
-				}
-#else
-					switch (tmpindex) {
-					case 0: case 1:
-						operatorName = self->m_imagePS->appDirPath + QString::fromLocal8Bit("/Software/DsmMatch_64/PSGcpMatchMM.exe");
-						break;
-					case 2:
-						operatorName = self->m_imagePS->appDirPath + QString::fromLocal8Bit("/Software/DsmMatch_64/PSGcpMatchMM.exe");
-						currentIndex = 4;
-						break;
-					case 3:
-						operatorName = self->m_imagePS->appDirPath + QString::fromLocal8Bit("/Software/DsmMatch_64/PSGcpMatchMM.exe");
-						currentIndex = 5;
-						break;
-					case 4:
-						operatorName = self->m_imagePS->appDirPath + QString::fromLocal8Bit("/Software/DsmMatch_64/PSGcpMatchMM.exe");
-						currentIndex = 6;
-						break;
-					default:
-						self->ModelMutex.unlock();
-						emit self->FunctionAbnormalExit(QString::fromLocal8Bit("绝对定位精度质检"));
-						return;
-					}
-#endif
-
-
-					for (auto data : SatelliteImagefilename)
-					{
-						QStringList DEMpaths;
-						QString filePathDEM = (self->projectdir + "PrecisionCheck" + "/" + "TargetFile" + QString::number(index1) + QString::fromLocal8Bit("_") + QString::fromLocal8Bit("DEM") + ".txt");
-						QFile fileTXTDEM(filePathDEM);
-
-						if (!fileTXTDEM.open(QIODevice::ReadOnly | QIODevice::Text)) {
-							qDebug() << "Failed to open file:" + filePathDEM;
-							self->ModelMutex.unlock();
-							emit self->FunctionAbnormalExit(QString::fromLocal8Bit("绝对定位精度质检"));
-							return;
-						}
-						QTextStream inDEM(&fileTXTDEM);
-						int lineNumberDEM = 0;
-						while (!inDEM.atEnd()) {
-							QString line = inDEM.readLine().trimmed();
-							lineNumberDEM++;
-							// 跳过第一行（数字行）
-							if (lineNumberDEM == 1) {
-								continue;
-							}
-							// 从第二行开始读取路径 
-							if (!line.isEmpty()) {
-								DEMpaths.append(line);
-							}
-						}
-						fileTXTDEM.close();
-
-						QStringList DOMpaths;
-						QString filePathDOM = (self->projectdir + "PrecisionCheck" + "/" + "TargetFile" + QString::number(index1) + QString::fromLocal8Bit("_") + QString::fromLocal8Bit("DOM") + ".txt");
-						QFile fileTXTDOM(filePathDOM);
-
-						if (!fileTXTDOM.open(QIODevice::ReadOnly | QIODevice::Text)) {
-							qDebug() << "Failed to open file:" + filePathDOM;
-							self->ModelMutex.unlock();
-							emit self->FunctionAbnormalExit(QString::fromLocal8Bit("绝对定位精度质检"));
-							return;
-						}
-						QTextStream inDOM(&fileTXTDOM);
-						int lineNumberDOM = 0;
-						while (!inDOM.atEnd()) {
-							QString line = inDOM.readLine().trimmed();
-							lineNumberDOM++;
-							// 跳过第一行（数字行）
-							if (lineNumberDOM == 1) {
-								continue;
-							}
-							// 从第二行开始读取路径
-							if (!line.isEmpty()) {
-								DOMpaths.append(line);
-							}
-						}
-						fileTXTDOM.close();
-
-						if (DOMpaths.empty())
-						{
-							continue;
-						}
-
-						QFileInfo fileInfo(data);
-						//for (auto DOMp : DOMpaths)
-						//{
-						QFileInfo fileInfoDOM(DOMpaths[0]);
-						QFileInfo fileInfoDEM(DEMpaths[0]);
-
-						QString outfilenametask = (self->projectdir + "PrecisionCheck" + "/" + "task" + "/" + fileInfo.completeBaseName() + QString::fromLocal8Bit("_") + QString::fromLocal8Bit("@task") + QString::number(indexDOM) + QString::fromLocal8Bit(".txt"));
-						//QString outfilename = (self->projectdir + "PrecisionCheck\\" + fileInfo.completeBaseName() + QString::fromLocal8Bit("#") + fileInfoDOM.completeBaseName() + QString::fromLocal8Bit("#") + QString::fromLocal8Bit(".txt"));
-						QString outfilename = (self->projectdir + "PrecisionCheck" + "/" + fileInfo.completeBaseName() + QString::fromLocal8Bit("#") + fileInfoDOM.completeBaseName() + QString::fromLocal8Bit("#") + fileInfoDEM.completeBaseName() + QString::fromLocal8Bit("#") + QString::fromLocal8Bit(".txt"));
-
-						QFile filetask(outfilenametask);
-						if (!filetask.open(QIODevice::WriteOnly | QIODevice::Text)) {
-							qDebug() << "Failed to create task filetask:" + outfilenametask;
-							self->ModelMutex.unlock();
-							emit self->FunctionAbnormalExit(QString::fromLocal8Bit("绝对定位精度质检"));
-							return;
-						}
-						QTextStream out(&filetask);
-
-						out << "tag: XQIMAGE MATCH V1\n";
-						out << QString::fromLocal8Bit("blkSize:%1 %2\n").arg(BlkSizeXnum).arg(BlkSizeYnum);
-						out << QString::fromLocal8Bit("numOfBlks:%1 %2\n").arg(numOfBlksX).arg(numOfBlksY);
-						out << QString::fromLocal8Bit("searchRANGE:%1 %2\n").arg(searchRANGEX).arg(searchRANGEY);
-						out << QString::fromLocal8Bit("matchMethod:%1\n").arg(currentIndex);
-						out << QString::fromLocal8Bit("BandIndex:%1 %2\n").arg(BandIndexwait).arg(BandIndexreference);
-						out << QString::fromLocal8Bit("confidence:%1\n").arg(0.0, 0, 'f', 6);
-						out << QString::fromLocal8Bit("generateImp:%1\n").arg("false");
-						out << QString::fromLocal8Bit("wallisFilter:%1\n").arg("true");
-						out << QString::fromLocal8Bit("exportGeoDsm:%1\n").arg("true");
-						out << QString::fromLocal8Bit("ImpWarpMode:%1\n").arg(4);
-						out << QString::fromLocal8Bit("tickPoint:%1\n").arg(QVariant(tickPoint).toString());
-						out << QString::fromLocal8Bit("tickPointThrehold:%1\n").arg(tickPointThrehold);
-						out << QString::fromLocal8Bit("oriIMAGE:%1\n").arg(data);
-						out << QString::fromLocal8Bit("outRESULT:%1\n").arg(outfilename);
-						if (DEMpaths.size() == 1)
-						{
-							//out << QString::fromLocal8Bit("numOfRefDems:%1\n").arg(DEMpaths.size());
-							out << QString::fromLocal8Bit("DEM:%1\n").arg(DEMpaths[0]);
-						}
-						else if (DEMpaths.size() <= 0)
-							out << QString::fromLocal8Bit("DEM:%1\n").arg("");
-						else if (DEMpaths.size() > 1)
-						{
-							out << QString::fromLocal8Bit("numOfRefDems:%1\n").arg(DEMpaths.size());
-
-							for (auto DEMp : DEMpaths)
-								out << QString::fromLocal8Bit("%1\n").arg(DEMp);
-						}
-						out << QString::fromLocal8Bit("numOfRefImages:%1\n").arg(DOMpaths.size());
-						for (auto DOMp : DOMpaths)
-						{
-							out << QString::fromLocal8Bit("%1\n").arg(DOMp);
-						}
-						filetask.close();
-
-						// 填充任务信息 
-						TaskInfo task;
-						task.taskFilePath = outfilenametask;
-						task.operatorName = operatorName;
-						task.outfilename = outfilename;
-						self->m_taskQueue.enqueue(task);
-
-						AbsPositPrecCheckPath.insert(outfilename, false);
-						indexDOM++;
-						index++;
-
-						index1++;
-					}
-
-					// 检查输出文件是否已存在
-					QVector<QString> existingFiles;
-					for (const auto& outfilename : AbsPositPrecCheckPath.keys()) {
-						if (QFile::exists(outfilename)) {
-							existingFiles.append(outfilename);
-						}
-					}
-
-					if (!existingFiles.isEmpty()) {
-						// 弹出提示框询问用户
-						QMessageBox msgBox;
-						msgBox.setWindowTitle(QString::fromLocal8Bit("绝对定位精度质检"));
-						msgBox.setText(QString::fromLocal8Bit(" 已经存在%1个质检成果，是否重新匹配?").arg(existingFiles.size()));
-						msgBox.setStandardButtons(QMessageBox::Yes | QMessageBox::No);
-						msgBox.setDefaultButton(QMessageBox::No);
-
-						// 创建定时器，15秒后自动关闭并选择"否"
-						QTimer timer;
-						timer.setSingleShot(true);
-						QObject::connect(&timer, &QTimer::timeout, [&msgBox]() {
-							if (msgBox.isVisible()) {
-								msgBox.reject();  // 相当于选择"否"
-							}
-						});
-						timer.start(15000);  // 15秒超时
-
-						int ret = msgBox.exec();
-
-						timer.stop();
-
-						if (ret == QMessageBox::No) {
-							// 用户选择不重新处理 
-
-							// 删除重复的任务
-							QQueue<TaskInfo> filteredQueue;
-							for (const auto& task : self->m_taskQueue) {
-								if (!existingFiles.contains(task.outfilename)) {
-									filteredQueue.enqueue(task);
-								}
-							}
-							self->m_taskQueue = filteredQueue;
-
-							// 更新总任务数 
-							self->m_totalTasks = self->m_taskQueue.size();
-
-							// 如果所有文件都重复且用户选择不重新处理，则直接退出
-							if (self->m_taskQueue.isEmpty()) {
-								self->ModelMutex.unlock();
-								emit self->ImageAbsPositPrecCheckFinished();
-								return;
-							}
-						
-							//// 清除AbsPositPrecCheckPath并重新填充不重复的文件 
-							//AbsPositPrecCheckPath.clear();
-							//for (const auto& task : self->m_taskQueue) {
-							//	AbsPositPrecCheckPath.insert(task.outfilename, false);
-							//}
-						}
-					}
-
-					PublicFunctions::writeTimestampToXml("PrecisionCheck", self->m_imagePS->projectdir);
-					self->writeMapToXml(AbsPositPrecCheckPath, QString::fromLocal8Bit("PrecisionCheckPath"));
-
-					self->m_startTime = QDateTime::currentDateTime();
-					self->logEdit->append(QString::fromLocal8Bit("****开始时间：") + self->m_startTime.toString(QString::fromLocal8Bit("hh时mm分ss秒")));
-
-					// 开始处理任务 
-					self->startNextTasks(QString::fromLocal8Bit("****绝对定位精度质检"));
+					executeNextTask();
 				});
 				self->IntersectCmd(DOMReferencefilename, SatelliteImagefilename, QString::fromLocal8Bit("DOM"), QString::fromLocal8Bit("PrecisionCheck"));
 			});
 
 			self->IntersectCmd(DEMReferencefilename, SatelliteImagefilename, QString::fromLocal8Bit("DEM"), QString::fromLocal8Bit("PrecisionCheck"));
+			break;
+		case 2: // 消费者阶段（原 case 0 嵌套 DOM handler 中抽出）
+			{
+			int BlkSizeXnum = self->ui.lineEdit_10->text().toInt();
+			int BlkSizeYnum = self->ui.lineEdit_11->text().toInt();
+			int numOfBlksX = self->ui.lineEdit_6->text().toInt();
+			int numOfBlksY = self->ui.lineEdit_7->text().toInt();
+			int searchRANGEX = self->ui.lineEdit_8->text().toInt();
+			int searchRANGEY = self->ui.lineEdit_9->text().toInt();
+			int BandIndexwait = self->ui.imageMatch_waitMatchDataBandBox->currentIndex();
+			int BandIndexreference = self->ui.imageMatch_referenceDataBandBox->currentIndex();
+			int currentIndex = self->ui.imageMatch_controlMatchModeBox->currentIndex();
+			bool tickPoint = self->ui.checkBox_5->isChecked();
+			double tickPointThrehold = self->ui.lineEdit_22->text().toDouble();
+
+			if (currentIndex == -1 || BandIndexwait == -1 || BandIndexreference == -1)
+			{
+				self->logEdit->append(QString::fromLocal8Bit("****请完成绝对定位精度质检系统配置!!!"));
+				emit self->FunctionAbnormalExit(QString::fromLocal8Bit("绝对定位精度质检"));
+				self->ModelMutex.unlock();
+				return;
+			}
+
+			int index = 0;
+			int index1 = 0;
+			int indexDOM = 0;
+			bool firstExecution = true;
+			QDateTime startTime;
+			int totalTasks = 0;
+			AbsPositPrecCheckPath.clear();
+
+			if (SatelliteImagefilename.empty())
+			{
+				self->ModelMutex.unlock();
+				emit self->FunctionAbnormalExit(QString::fromLocal8Bit("绝对定位精度质检"));
+				return;
+			}
+
+			// 计算总任务数   
+			for (auto data : SatelliteImagefilename) {
+				QStringList DOMpaths;
+				QString filePathDOM = PublicFunctions::resolveImageOutputPath(self->projectdir + "PrecisionCheck", data,
+					QString::fromLocal8Bit("_DOM"), "txt", QString::fromLocal8Bit("TargetFile%1_DOM.txt").arg(index1));
+				QFile fileTXTDOM(filePathDOM);
+
+				if (!fileTXTDOM.open(QIODevice::ReadOnly | QIODevice::Text)) {
+					qDebug() << "Failed to open file:" + filePathDOM;
+					self->ModelMutex.unlock();
+					emit self->FunctionAbnormalExit(QString::fromLocal8Bit("绝对定位精度质检"));
+					return;
+				}
+				QTextStream inDOM(&fileTXTDOM);
+				int lineNumberDOM = 0;
+				while (!inDOM.atEnd()) {
+					QString line = inDOM.readLine().trimmed();
+					lineNumberDOM++;
+					// 跳过第一行（数字行）
+					if (lineNumberDOM == 1) {
+						continue;
+					}
+					// 从第二行开始读取路径
+					if (!line.isEmpty()) {
+						DOMpaths.append(line);
+					}
+				}
+				fileTXTDOM.close();
+				totalTasks += DOMpaths.size();
+
+				index1++;
+			}
+			index1 = 0;
+			// 初始化成员变量
+			self->m_taskQueue.clear();
+			self->m_runningProcesses.store(0);
+			self->m_completedTasks.store(0);
+			self->m_startTime = QDateTime();
+			self->m_totalTasks = totalTasks; // 保存总任务数
+
+				// 确定操作程序名称
+			QString operatorName;
+			int tmpindex = currentIndex;
+#ifdef Q_OS_LINUX 
+			switch (tmpindex) {
+			case 0: case 1:
+				operatorName = m_imagePS->appDirPath + QString::fromLocal8Bit("/Software/DsmMatch_64/PSGcpMatchMM.x");
+				break;
+			case 2:
+				operatorName = m_imagePS->appDirPath + QString::fromLocal8Bit("/Software/DsmMatch_64/PSGcpMatchMM.x");
+				currentIndex = 4;
+				break;
+			case 3:
+				operatorName = m_imagePS->appDirPath + QString::fromLocal8Bit("/Software/DsmMatch_64/PSGcpMatchMM.x");
+				currentIndex = 5;
+				break;
+			case 4:
+				operatorName = m_imagePS->appDirPath + QString::fromLocal8Bit("/Software/DsmMatch_64/PSGcpMatchMM.x");
+				currentIndex = 6;
+				break;
+			default:
+				self->ModelMutex.unlock();
+				emit self->FunctionAbnormalExit(QString::fromLocal8Bit("绝对定位精度质检"));
+				return;
+			}
+#else
+			switch (tmpindex) {
+			case 0: case 1:
+				operatorName = self->m_imagePS->appDirPath + QString::fromLocal8Bit("/Software/DsmMatch_64/PSGcpMatchMM.exe");
+				break;
+			case 2:
+				operatorName = self->m_imagePS->appDirPath + QString::fromLocal8Bit("/Software/DsmMatch_64/PSGcpMatchMM.exe");
+				currentIndex = 4;
+				break;
+			case 3:
+				operatorName = self->m_imagePS->appDirPath + QString::fromLocal8Bit("/Software/DsmMatch_64/PSGcpMatchMM.exe");
+				currentIndex = 5;
+				break;
+			case 4:
+				operatorName = self->m_imagePS->appDirPath + QString::fromLocal8Bit("/Software/DsmMatch_64/PSGcpMatchMM.exe");
+				currentIndex = 6;
+				break;
+			default:
+				self->ModelMutex.unlock();
+				emit self->FunctionAbnormalExit(QString::fromLocal8Bit("绝对定位精度质检"));
+				return;
+			}
+#endif
+
+
+			for (auto data : SatelliteImagefilename)
+			{
+				QStringList DEMpaths;
+				QString filePathDEM = PublicFunctions::resolveImageOutputPath(self->projectdir + "PrecisionCheck", data,
+					QString::fromLocal8Bit("_DEM"), "txt", QString::fromLocal8Bit("TargetFile%1_DEM.txt").arg(index1));
+				QFile fileTXTDEM(filePathDEM);
+
+				if (!fileTXTDEM.open(QIODevice::ReadOnly | QIODevice::Text)) {
+					qDebug() << "Failed to open file:" + filePathDEM;
+					self->ModelMutex.unlock();
+					emit self->FunctionAbnormalExit(QString::fromLocal8Bit("绝对定位精度质检"));
+					return;
+				}
+				QTextStream inDEM(&fileTXTDEM);
+				int lineNumberDEM = 0;
+				while (!inDEM.atEnd()) {
+					QString line = inDEM.readLine().trimmed();
+					lineNumberDEM++;
+					// 跳过第一行（数字行）
+					if (lineNumberDEM == 1) {
+						continue;
+					}
+					// 从第二行开始读取路径 
+					if (!line.isEmpty()) {
+						DEMpaths.append(line);
+					}
+				}
+				fileTXTDEM.close();
+
+				QStringList DOMpaths;
+				QString filePathDOM = PublicFunctions::resolveImageOutputPath(self->projectdir + "PrecisionCheck", data,
+					QString::fromLocal8Bit("_DOM"), "txt", QString::fromLocal8Bit("TargetFile%1_DOM.txt").arg(index1));
+				QFile fileTXTDOM(filePathDOM);
+
+				if (!fileTXTDOM.open(QIODevice::ReadOnly | QIODevice::Text)) {
+					qDebug() << "Failed to open file:" + filePathDOM;
+					self->ModelMutex.unlock();
+					emit self->FunctionAbnormalExit(QString::fromLocal8Bit("绝对定位精度质检"));
+					return;
+				}
+				QTextStream inDOM(&fileTXTDOM);
+				int lineNumberDOM = 0;
+				while (!inDOM.atEnd()) {
+					QString line = inDOM.readLine().trimmed();
+					lineNumberDOM++;
+					// 跳过第一行（数字行）
+					if (lineNumberDOM == 1) {
+						continue;
+					}
+					// 从第二行开始读取路径
+					if (!line.isEmpty()) {
+						DOMpaths.append(line);
+					}
+				}
+				fileTXTDOM.close();
+
+				if (DOMpaths.empty())
+				{
+					continue;
+				}
+
+				QFileInfo fileInfo(data);
+				//for (auto DOMp : DOMpaths)
+				//{
+				QFileInfo fileInfoDOM(DOMpaths[0]);
+				QFileInfo fileInfoDEM(DEMpaths[0]);
+
+				QString outfilenametask = (self->projectdir + "PrecisionCheck" + "/" + "task" + "/" + fileInfo.completeBaseName() + QString::fromLocal8Bit("_") + QString::fromLocal8Bit("@task") + QString::number(indexDOM) + QString::fromLocal8Bit(".txt"));
+				//QString outfilename = (self->projectdir + "PrecisionCheck\\" + fileInfo.completeBaseName() + QString::fromLocal8Bit("#") + fileInfoDOM.completeBaseName() + QString::fromLocal8Bit("#") + QString::fromLocal8Bit(".txt"));
+				QString outfilename = (self->projectdir + "PrecisionCheck" + "/" + fileInfo.completeBaseName() + QString::fromLocal8Bit("#") + fileInfoDOM.completeBaseName() + QString::fromLocal8Bit("#") + fileInfoDEM.completeBaseName() + QString::fromLocal8Bit("#") + QString::fromLocal8Bit(".txt"));
+
+				QFile filetask(outfilenametask);
+				if (!filetask.open(QIODevice::WriteOnly | QIODevice::Text)) {
+					qDebug() << "Failed to create task filetask:" + outfilenametask;
+					self->ModelMutex.unlock();
+					emit self->FunctionAbnormalExit(QString::fromLocal8Bit("绝对定位精度质检"));
+					return;
+				}
+				QTextStream out(&filetask);
+
+				out << "tag: XQIMAGE MATCH V1\n";
+				out << QString::fromLocal8Bit("blkSize:%1 %2\n").arg(BlkSizeXnum).arg(BlkSizeYnum);
+				out << QString::fromLocal8Bit("numOfBlks:%1 %2\n").arg(numOfBlksX).arg(numOfBlksY);
+				out << QString::fromLocal8Bit("searchRANGE:%1 %2\n").arg(searchRANGEX).arg(searchRANGEY);
+				out << QString::fromLocal8Bit("matchMethod:%1\n").arg(currentIndex);
+				out << QString::fromLocal8Bit("BandIndex:%1 %2\n").arg(BandIndexwait).arg(BandIndexreference);
+				out << QString::fromLocal8Bit("confidence:%1\n").arg(0.0, 0, 'f', 6);
+				out << QString::fromLocal8Bit("generateImp:%1\n").arg("false");
+				out << QString::fromLocal8Bit("wallisFilter:%1\n").arg("true");
+				out << QString::fromLocal8Bit("exportGeoDsm:%1\n").arg("true");
+				out << QString::fromLocal8Bit("ImpWarpMode:%1\n").arg(4);
+				out << QString::fromLocal8Bit("tickPoint:%1\n").arg(QVariant(tickPoint).toString());
+				out << QString::fromLocal8Bit("tickPointThrehold:%1\n").arg(tickPointThrehold);
+				out << QString::fromLocal8Bit("oriIMAGE:%1\n").arg(data);
+				out << QString::fromLocal8Bit("outRESULT:%1\n").arg(outfilename);
+				if (DEMpaths.size() == 1)
+				{
+					//out << QString::fromLocal8Bit("numOfRefDems:%1\n").arg(DEMpaths.size());
+					out << QString::fromLocal8Bit("DEM:%1\n").arg(DEMpaths[0]);
+				}
+				else if (DEMpaths.size() <= 0)
+					out << QString::fromLocal8Bit("DEM:%1\n").arg("");
+				else if (DEMpaths.size() > 1)
+				{
+					out << QString::fromLocal8Bit("numOfRefDems:%1\n").arg(DEMpaths.size());
+
+					for (auto DEMp : DEMpaths)
+						out << QString::fromLocal8Bit("%1\n").arg(DEMp);
+				}
+				out << QString::fromLocal8Bit("numOfRefImages:%1\n").arg(DOMpaths.size());
+				for (auto DOMp : DOMpaths)
+				{
+					out << QString::fromLocal8Bit("%1\n").arg(DOMp);
+				}
+				filetask.close();
+
+				// 填充任务信息 
+				TaskInfo task;
+				task.taskFilePath = outfilenametask;
+				task.operatorName = operatorName;
+				task.outfilename = outfilename;
+				self->m_taskQueue.enqueue(task);
+
+				AbsPositPrecCheckPath.insert(outfilename, false);
+				indexDOM++;
+				index++;
+
+				index1++;
+			}
+
+			// 检查输出文件是否已存在
+			QVector<QString> existingFiles;
+			for (const auto& outfilename : AbsPositPrecCheckPath.keys()) {
+				if (QFile::exists(outfilename)) {
+					existingFiles.append(outfilename);
+				}
+			}
+
+			if (!existingFiles.isEmpty()) {
+				// 弹出提示框询问用户
+				QMessageBox msgBox;
+				msgBox.setWindowTitle(QString::fromLocal8Bit("绝对定位精度质检"));
+				msgBox.setText(QString::fromLocal8Bit(" 已经存在%1个质检成果，是否重新匹配?").arg(existingFiles.size()));
+				msgBox.setStandardButtons(QMessageBox::Yes | QMessageBox::No);
+				msgBox.setDefaultButton(QMessageBox::No);
+
+				// 创建定时器，15秒后自动关闭并选择"否"
+				QTimer timer;
+				timer.setSingleShot(true);
+				QObject::connect(&timer, &QTimer::timeout, [&msgBox]() {
+					if (msgBox.isVisible()) {
+						msgBox.reject();  // 相当于选择"否"
+					}
+				});
+				timer.start(15000);  // 15秒超时
+
+				int ret = msgBox.exec();
+
+				timer.stop();
+
+				if (ret == QMessageBox::No) {
+					// 用户选择不重新处理 
+
+					// 删除重复的任务
+					QQueue<TaskInfo> filteredQueue;
+					for (const auto& task : self->m_taskQueue) {
+						if (!existingFiles.contains(task.outfilename)) {
+							filteredQueue.enqueue(task);
+						}
+					}
+					self->m_taskQueue = filteredQueue;
+
+					// 更新总任务数 
+					self->m_totalTasks = self->m_taskQueue.size();
+
+					// 如果所有文件都重复且用户选择不重新处理，则直接退出
+					if (self->m_taskQueue.isEmpty()) {
+						self->ModelMutex.unlock();
+						emit self->ImageAbsPositPrecCheckFinished();
+						return;
+					}
+				
+					//// 清除AbsPositPrecCheckPath并重新填充不重复的文件 
+					//AbsPositPrecCheckPath.clear();
+					//for (const auto& task : self->m_taskQueue) {
+					//	AbsPositPrecCheckPath.insert(task.outfilename, false);
+					//}
+				}
+			}
+
+			PublicFunctions::writeTimestampToXml("PrecisionCheck", self->m_imagePS->projectdir);
+			self->writeMapToXml(AbsPositPrecCheckPath, QString::fromLocal8Bit("PrecisionCheckPath"));
+
+			self->m_startTime = QDateTime::currentDateTime();
+			self->logEdit->append(QString::fromLocal8Bit("****开始时间：") + self->m_startTime.toString(QString::fromLocal8Bit("hh时mm分ss秒")));
+
+			// 开始处理任务 
+			self->startNextTasks(QString::fromLocal8Bit("****绝对定位精度质检"));
+			}
 			break;
 		}
 	};
@@ -10233,172 +10829,355 @@ void SystemConfig::ImageCropping(QStringList imagePath, QStringList polyShpPath,
 
 		ImageCropcurrentIndex = 0; // 当前处理的图像索引 
 		ImageCroplocalInputPaths = imagePath; // 保存输入路径 
+		ExcuteExeMuchXQMosaicXmlFiles.clear();
 
-		if (ImageCropcurrentIndex == 0) {
-			ExcuteExeMuchXQMosaicXmlFiles.clear();
-			QObject::disconnect(this, &SystemConfig::intersectCmdFinished, nullptr, nullptr);
+		// ====== 共享的消费者 lambda（从原 intersectCmdFinished handler 提取出来） ======
+		auto processResultForIndex = [&](int index) -> bool {
+			QStringList InputImageFileP;
+			QString txtPath = projectdir + QString::fromLocal8Bit("Mosaic") + "/" + "TargetFile"
+				+ QString::number(index) + QString::fromLocal8Bit("_Mosaic.txt");
 
-			// 建立新连接 - 每次IntersectCmd完成后处理 
-			QObject::connect(this, &SystemConfig::intersectCmdFinished, this, [=, id = ImageCropId]() {
-				if (id != m_connectionId) return;
+			QFile targetFile(txtPath);
+			if (!targetFile.open(QIODevice::ReadOnly | QIODevice::Text)) {
+				PROJECT_LOG_ERROR(m_imagePS->CurrentConfig, QString::fromLocal8Bit("影像裁切 打开求交成果文件失败!"));
+				return false;
+			}
 
-				QStringList InputImageFileP;
-				QString mosaicListFile = IntersectCmdPaths[0];
-				QString outputFilePath = projectdir + QString::fromLocal8Bit("Mosaic/MosaicList_") + QString::number(ImageCropcurrentIndex) + QString::fromLocal8Bit(".txt");  // 输出文件路径 
+			QTextStream in(&targetFile);
+			int lineCount = 0;
+			int totalLines = 0;
 
-				// 同时打开输入文件和输出文件
-				QFile targetFile(mosaicListFile);;
+			while (!in.atEnd()) {
+				QString line = in.readLine().trimmed();
+				lineCount++;
+				if (lineCount == 1) {
+					totalLines = line.toInt();
+					continue;
+				}
+				InputImageFileP.append(line);
+			}
+			targetFile.close();
 
-				if (!targetFile.open(QIODevice::ReadOnly | QIODevice::Text)) {
-					PROJECT_LOG_ERROR(m_imagePS->CurrentConfig, QString::fromLocal8Bit("影像裁切 打开求交成果文件失败!"));
+			int ResultImageFileTypenum = ui.comboBox->currentIndex();
+			switch (ResultImageFileTypenum) {
+			case 0: break;
+			case 1: break;
+			default:
+				ModelMutex.unlock();
+				PROJECT_LOG_ERROR(m_imagePS->CurrentConfig, QString::fromLocal8Bit("请完成影像裁切输出文件格式配置"));
+				emit FunctionAbnormalExit(QString::fromLocal8Bit("请完成影像裁切输出文件格式配置"));
+				return false;
+			}
+			bool bEnvelopeP = ui.checkBox_58->isChecked();
+			bool bCreatePydP = ui.checkBox_60->isChecked();
+			bool bResultIntersectP = ui.checkBox_61->isChecked();
+			bool bExpanseP = ui.checkBox_59->isChecked();
+			bool bLogicalMosaicP = ui.checkBox_63->isChecked();
+			bool bOnlyProcessSameNameP = ui.checkBox_86->isChecked();
+			int nExpansePixelsP = ui.lineEdit_50->text().toInt();
 
-					//qWarning() << u8"无法打开目标文件:" << targetFile.errorString();
+			QDomDocument doc;
+			QDomProcessingInstruction instruction = doc.createProcessingInstruction("xml", "version=\"1.0\" encoding=\"UTF-8\"");
+			doc.appendChild(instruction);
+			QDomElement root = doc.createElement("ImageCrop");
+			doc.appendChild(root);
+
+			for (auto filepath : InputImageFileP) {
+				QDomElement inputImageFile = doc.createElement("InputImageFile");
+				inputImageFile.appendChild(doc.createTextNode(filepath));
+				root.appendChild(inputImageFile);
+			}
+
+			QDomElement outputDirP = doc.createElement("OutputDir");
+			outputDirP.appendChild(doc.createTextNode(projectdir + QString::fromLocal8Bit("Mosaic") + "/"));
+			root.appendChild(outputDirP);
+
+			QDomElement nOutPutFormat = doc.createElement("nOutPutFormat");
+			nOutPutFormat.appendChild(doc.createTextNode(QString::number(ResultImageFileTypenum)));
+			root.appendChild(nOutPutFormat);
+
+			QDomElement bSingleCut = doc.createElement("bSingleCut");
+			bSingleCut.appendChild(doc.createTextNode("1"));
+			root.appendChild(bSingleCut);
+
+			QDomElement bEnvelope = doc.createElement("bEnvelope");
+			bEnvelope.appendChild(doc.createTextNode(QString::number(bEnvelopeP)));
+			root.appendChild(bEnvelope);
+
+			QDomElement bCreatePyd = doc.createElement("bCreatePyd");
+			bCreatePyd.appendChild(doc.createTextNode(QString::number(bCreatePydP)));
+			root.appendChild(bCreatePyd);
+
+			QDomElement bResultIntersect = doc.createElement("bResultIntersect");
+			bResultIntersect.appendChild(doc.createTextNode(QString::number(bResultIntersectP)));
+			root.appendChild(bResultIntersect);
+
+			QDomElement bExpanse = doc.createElement("bExpanse");
+			bExpanse.appendChild(doc.createTextNode(QString::number(bExpanseP)));
+			root.appendChild(bExpanse);
+
+			QDomElement nExpansePixels = doc.createElement("nExpansePixels");
+			nExpansePixels.appendChild(doc.createTextNode(QString::number(nExpansePixelsP)));
+			root.appendChild(nExpansePixels);
+
+			QDomElement bLogicalMosaic = doc.createElement("bLogicalMosaic");
+			bLogicalMosaic.appendChild(doc.createTextNode(QString::number(bLogicalMosaicP)));
+			root.appendChild(bLogicalMosaic);
+
+			QDomElement bOnlyProcessSameName = doc.createElement("bOnlyProcessSameName");
+			bOnlyProcessSameName.appendChild(doc.createTextNode(QString::number(bOnlyProcessSameNameP)));
+			root.appendChild(bOnlyProcessSameName);
+
+			QDomElement cropType = doc.createElement("cropType");
+			cropType.appendChild(doc.createTextNode("1"));
+			root.appendChild(cropType);
+
+			if (filePaths.size() == 1) {
+				QDomElement polyShp = doc.createElement("polyShp");
+				QDomElement polyShpFilePath = doc.createElement("polyShpFilePath");
+				polyShpFilePath.appendChild(doc.createTextNode(polyShpPath[0]));
+				polyShp.appendChild(polyShpFilePath);
+				root.appendChild(polyShp);
+			}
+			else {
+				QString mosaicToopFilepath = filePaths[index];
+				QDomElement polyShp = doc.createElement("polyShp");
+				QDomElement polyShpFilePath = doc.createElement("polyShpFilePath");
+				polyShpFilePath.appendChild(doc.createTextNode(mosaicToopFilepath));
+				polyShp.appendChild(polyShpFilePath);
+				root.appendChild(polyShp);
+			}
+
+			QString xmlPath = projectdir + "Mosaic/PSImageCropCmd_" + QString::number(index) + ".xml";
+			QFile file(xmlPath);
+			if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
+				ModelMutex.unlock();
+				PROJECT_LOG_ERROR(m_imagePS->CurrentConfig, QString::fromLocal8Bit("创建裁切任务单失败"));
+				emit FunctionAbnormalExit(QString::fromLocal8Bit("创建裁切任务单失败"));
+				return false;
+			}
+
+			QTextStream out(&file);
+			out.setCodec("UTF-8");
+			doc.save(out, 4);
+			file.close();
+
+			if (!xmlPath.isEmpty()) {
+				ImageCroppXmlFiles.append(xmlPath);
+			}
+			return true;
+		};
+
+		if (ui.intersect_useEngineCheckBox->isChecked()) {
+			// ======== 自研引擎路径 ========
+			ImageIntersectConfig cfg = ImageIntersectConfig::load(projectdir);
+			ImageIntersectEngine engine(projectdir, cfg);
+			QMap<QString, QStringList> ignoreMap;
+			QString err;
+			if (!engine.ensureIntersections(filePaths, ImageCroplocalInputPaths,
+					QString::fromLocal8Bit("Mosaic"), ignoreMap, nullptr, nullptr)) {
+				PROJECT_LOG_ERROR(m_imagePS->CurrentConfig, QString::fromLocal8Bit("影像裁切: 自研引擎求交失败"));
+				ModelMutex.unlock();
+				emit FunctionAbnormalExit(QString::fromLocal8Bit("影像裁切"));
+				return;
+			}
+			engine.writeLegacyLists(projectdir + QString::fromLocal8Bit("Mosaic"),
+				true, filePaths, QString::fromLocal8Bit("Mosaic"), &err);
+
+			// 手动循环逐个处理，等价于原生逐对 IntersectCmd 的消费者触发
+			for (int i = 0; i < filePaths.size(); ++i) {
+				if (!processResultForIndex(i)) {
 					return;
 				}
+			}
+			ImageCropcurrentIndex = 0;
+			emit allIntersectCmdsFinished();
+		}
+		else {
+			// ======== 原生路径：完全不动 ========
+			if (ImageCropcurrentIndex == 0) {
+				QObject::disconnect(this, &SystemConfig::intersectCmdFinished, nullptr, nullptr);
 
-				QTextStream in(&targetFile);
+				// 建立新连接 - 每次IntersectCmd完成后处理 
+				QObject::connect(this, &SystemConfig::intersectCmdFinished, this, [=, id = ImageCropId]() {
+					if (id != m_connectionId) return;
 
-				int lineCount = 0;
-				int totalLines = 0;
+					QStringList InputImageFileP;
+					QString mosaicListFile = IntersectCmdPaths[0];
+					QString outputFilePath = projectdir + QString::fromLocal8Bit("Mosaic/MosaicList_") + QString::number(ImageCropcurrentIndex) + QString::fromLocal8Bit(".txt");  // 输出文件路径 
 
-				while (!in.atEnd()) {
-					QString line = in.readLine().trimmed();
-					lineCount++;
+					// 同时打开输入文件和输出文件
+					QFile targetFile(mosaicListFile);;
 
-					// 第一行是文件总数（跳过不写入）
-					if (lineCount == 1) {
-						totalLines = line.toInt();
-						continue;
+					if (!targetFile.open(QIODevice::ReadOnly | QIODevice::Text)) {
+						PROJECT_LOG_ERROR(m_imagePS->CurrentConfig, QString::fromLocal8Bit("影像裁切 打开求交成果文件失败!"));
+
+						//qWarning() << u8"无法打开目标文件:" << targetFile.errorString();
+						return;
 					}
-					// 写入SmartMosaicList.txt （每行一个路径）
-					InputImageFileP.append(line);
-				}
 
-				// 关闭文件
-				targetFile.close();
+					QTextStream in(&targetFile);
+
+					int lineCount = 0;
+					int totalLines = 0;
+
+					while (!in.atEnd()) {
+						QString line = in.readLine().trimmed();
+						lineCount++;
+
+						// 第一行是文件总数（跳过不写入）
+						if (lineCount == 1) {
+							totalLines = line.toInt();
+							continue;
+						}
+						// 写入SmartMosaicList.txt （每行一个路径）
+						InputImageFileP.append(line);
+					}
+
+					// 关闭文件
+					targetFile.close();
 
 
-				int ResultImageFileTypenum = ui.comboBox->currentIndex();
-				QString ResultImageFileType;
-				switch (ResultImageFileTypenum) {
-				case 0: ResultImageFileType = QString::fromLocal8Bit(".tif"); break;
-				case 1: ResultImageFileType = QString::fromLocal8Bit(".img"); break;
-				default:
-					//logEdit->append(QString::fromLocal8Bit("****请完成影像裁切输出文件格式配置!!!"));
-					ModelMutex.unlock();
-					PROJECT_LOG_ERROR(m_imagePS->CurrentConfig, QString::fromLocal8Bit("请完成影像裁切输出文件格式配置"));
+					int ResultImageFileTypenum = ui.comboBox->currentIndex();
+					QString ResultImageFileType;
+					switch (ResultImageFileTypenum) {
+					case 0: ResultImageFileType = QString::fromLocal8Bit(".tif"); break;
+					case 1: ResultImageFileType = QString::fromLocal8Bit(".img"); break;
+					default:
+						//logEdit->append(QString::fromLocal8Bit("****请完成影像裁切输出文件格式配置!!!"));
+						ModelMutex.unlock();
+						PROJECT_LOG_ERROR(m_imagePS->CurrentConfig, QString::fromLocal8Bit("请完成影像裁切输出文件格式配置"));
 
-					emit FunctionAbnormalExit(QString::fromLocal8Bit("请完成影像裁切输出文件格式配置"));
-					return;
-				}
-				bool bEnvelopeP = ui.checkBox_58->isChecked();
-				bool bCreatePydP = ui.checkBox_60->isChecked();
-				bool bResultIntersectP = ui.checkBox_61->isChecked();
-				bool bExpanseP = ui.checkBox_59->isChecked();
-				bool bLogicalMosaicP = ui.checkBox_63->isChecked();
-				bool bOnlyProcessSameNameP = ui.checkBox_86->isChecked();
-				int nExpansePixelsP = ui.lineEdit_50->text().toInt();
+						emit FunctionAbnormalExit(QString::fromLocal8Bit("请完成影像裁切输出文件格式配置"));
+						return;
+					}
+					bool bEnvelopeP = ui.checkBox_58->isChecked();
+					bool bCreatePydP = ui.checkBox_60->isChecked();
+					bool bResultIntersectP = ui.checkBox_61->isChecked();
+					bool bExpanseP = ui.checkBox_59->isChecked();
+					bool bLogicalMosaicP = ui.checkBox_63->isChecked();
+					bool bOnlyProcessSameNameP = ui.checkBox_86->isChecked();
+					int nExpansePixelsP = ui.lineEdit_50->text().toInt();
 
-				QDomDocument doc;
+					QDomDocument doc;
 
-				// 添加XML声明 
-				QDomProcessingInstruction instruction = doc.createProcessingInstruction("xml", "version=\"1.0\" encoding=\"UTF-8\"");
-				doc.appendChild(instruction);
+					// 添加XML声明 
+					QDomProcessingInstruction instruction = doc.createProcessingInstruction("xml", "version=\"1.0\" encoding=\"UTF-8\"");
+					doc.appendChild(instruction);
 
-				// 创建根节点 
-				QDomElement root = doc.createElement("ImageCrop");
-				doc.appendChild(root);
+					// 创建根节点 
+					QDomElement root = doc.createElement("ImageCrop");
+					doc.appendChild(root);
 
-				for (auto filepath : InputImageFileP) {
-					// 添加各子节点
-					QDomElement inputImageFile = doc.createElement("InputImageFile");
-					inputImageFile.appendChild(doc.createTextNode(filepath));
-					root.appendChild(inputImageFile);
-				}
+					for (auto filepath : InputImageFileP) {
+						// 添加各子节点
+						QDomElement inputImageFile = doc.createElement("InputImageFile");
+						inputImageFile.appendChild(doc.createTextNode(filepath));
+						root.appendChild(inputImageFile);
+					}
 
-				QDomElement outputDirP = doc.createElement("OutputDir");
-				outputDirP.appendChild(doc.createTextNode(projectdir + QString::fromLocal8Bit("Mosaic") + "/"));
-				root.appendChild(outputDirP);
+					QDomElement outputDirP = doc.createElement("OutputDir");
+					outputDirP.appendChild(doc.createTextNode(projectdir + QString::fromLocal8Bit("Mosaic") + "/"));
+					root.appendChild(outputDirP);
 
-				QDomElement nOutPutFormat = doc.createElement("nOutPutFormat");
-				nOutPutFormat.appendChild(doc.createTextNode(QString::number(ResultImageFileTypenum)));  // 0表示tif格式
-				root.appendChild(nOutPutFormat);
+					QDomElement nOutPutFormat = doc.createElement("nOutPutFormat");
+					nOutPutFormat.appendChild(doc.createTextNode(QString::number(ResultImageFileTypenum)));  // 0表示tif格式
+					root.appendChild(nOutPutFormat);
 
-				QDomElement bSingleCut = doc.createElement("bSingleCut");
-				bSingleCut.appendChild(doc.createTextNode("1"));
-				root.appendChild(bSingleCut);
+					QDomElement bSingleCut = doc.createElement("bSingleCut");
+					bSingleCut.appendChild(doc.createTextNode("1"));
+					root.appendChild(bSingleCut);
 
-				QDomElement bEnvelope = doc.createElement("bEnvelope");
-				bEnvelope.appendChild(doc.createTextNode(QString::number(bEnvelopeP)));  // 1表示矩形裁切 
-				root.appendChild(bEnvelope);
+					QDomElement bEnvelope = doc.createElement("bEnvelope");
+					bEnvelope.appendChild(doc.createTextNode(QString::number(bEnvelopeP)));  // 1表示矩形裁切 
+					root.appendChild(bEnvelope);
 
-				QDomElement bCreatePyd = doc.createElement("bCreatePyd");
-				bCreatePyd.appendChild(doc.createTextNode(QString::number(bCreatePydP)));  // 创建金字塔
-				root.appendChild(bCreatePyd);
+					QDomElement bCreatePyd = doc.createElement("bCreatePyd");
+					bCreatePyd.appendChild(doc.createTextNode(QString::number(bCreatePydP)));  // 创建金字塔
+					root.appendChild(bCreatePyd);
 
-				QDomElement bResultIntersect = doc.createElement("bResultIntersect");
-				bResultIntersect.appendChild(doc.createTextNode(QString::number(bResultIntersectP)));
-				root.appendChild(bResultIntersect);
+					QDomElement bResultIntersect = doc.createElement("bResultIntersect");
+					bResultIntersect.appendChild(doc.createTextNode(QString::number(bResultIntersectP)));
+					root.appendChild(bResultIntersect);
 
-				QDomElement bExpanse = doc.createElement("bExpanse");
-				bExpanse.appendChild(doc.createTextNode(QString::number(bExpanseP)));  // 启用外扩 
-				root.appendChild(bExpanse);
+					QDomElement bExpanse = doc.createElement("bExpanse");
+					bExpanse.appendChild(doc.createTextNode(QString::number(bExpanseP)));  // 启用外扩 
+					root.appendChild(bExpanse);
 
-				QDomElement nExpansePixels = doc.createElement("nExpansePixels");
-				nExpansePixels.appendChild(doc.createTextNode(QString::number(nExpansePixelsP)));  // 外扩100像素 
-				root.appendChild(nExpansePixels);
+					QDomElement nExpansePixels = doc.createElement("nExpansePixels");
+					nExpansePixels.appendChild(doc.createTextNode(QString::number(nExpansePixelsP)));  // 外扩100像素 
+					root.appendChild(nExpansePixels);
 
-				QDomElement bLogicalMosaic = doc.createElement("bLogicalMosaic");
-				bLogicalMosaic.appendChild(doc.createTextNode(QString::number(bLogicalMosaicP)));
-				root.appendChild(bLogicalMosaic);
+					QDomElement bLogicalMosaic = doc.createElement("bLogicalMosaic");
+					bLogicalMosaic.appendChild(doc.createTextNode(QString::number(bLogicalMosaicP)));
+					root.appendChild(bLogicalMosaic);
 
-				QDomElement bOnlyProcessSameName = doc.createElement("bOnlyProcessSameName");
-				bOnlyProcessSameName.appendChild(doc.createTextNode(QString::number(bOnlyProcessSameNameP)));
-				root.appendChild(bOnlyProcessSameName);
+					QDomElement bOnlyProcessSameName = doc.createElement("bOnlyProcessSameName");
+					bOnlyProcessSameName.appendChild(doc.createTextNode(QString::number(bOnlyProcessSameNameP)));
+					root.appendChild(bOnlyProcessSameName);
 
-				QDomElement cropType = doc.createElement("cropType");
-				cropType.appendChild(doc.createTextNode("1"));
-				root.appendChild(cropType);
+					QDomElement cropType = doc.createElement("cropType");
+					cropType.appendChild(doc.createTextNode("1"));
+					root.appendChild(cropType);
 
-				if (filePaths.size() == 1) {
-					QDomElement polyShp = doc.createElement("polyShp");
-					QDomElement polyShpFilePath = doc.createElement("polyShpFilePath");
-					polyShpFilePath.appendChild(doc.createTextNode(polyShpPath[0]));  // 使用传入的裁切范围文件路径 
-					polyShp.appendChild(polyShpFilePath);
-					root.appendChild(polyShp);
-				}
-				else {
-					QString mosaicToopFilepath = filePaths[ImageCropcurrentIndex];
-					QDomElement polyShp = doc.createElement("polyShp");
-					QDomElement polyShpFilePath = doc.createElement("polyShpFilePath");
-					polyShpFilePath.appendChild(doc.createTextNode(mosaicToopFilepath));  // 使用传入的裁切范围文件路径 
-					polyShp.appendChild(polyShpFilePath);
-					root.appendChild(polyShp);
-				}
+					if (filePaths.size() == 1) {
+						QDomElement polyShp = doc.createElement("polyShp");
+						QDomElement polyShpFilePath = doc.createElement("polyShpFilePath");
+						polyShpFilePath.appendChild(doc.createTextNode(polyShpPath[0]));  // 使用传入的裁切范围文件路径 
+						polyShp.appendChild(polyShpFilePath);
+						root.appendChild(polyShp);
+					}
+					else {
+						QString mosaicToopFilepath = filePaths[ImageCropcurrentIndex];
+						QDomElement polyShp = doc.createElement("polyShp");
+						QDomElement polyShpFilePath = doc.createElement("polyShpFilePath");
+						polyShpFilePath.appendChild(doc.createTextNode(mosaicToopFilepath));  // 使用传入的裁切范围文件路径 
+						polyShp.appendChild(polyShpFilePath);
+						root.appendChild(polyShp);
+					}
 
-				// 保存XML文件
-				QString xmlPath = projectdir + "Mosaic/PSImageCropCmd_" + QString::number(ImageCropcurrentIndex) + ".xml";
-				QFile file(xmlPath);
-				if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
-					//logEdit->append(QString::fromLocal8Bit("****无法创建裁切任务单失败****"));
-					ModelMutex.unlock();
-					PROJECT_LOG_ERROR(m_imagePS->CurrentConfig, QString::fromLocal8Bit("创建裁切任务单失败"));
-					emit FunctionAbnormalExit(QString::fromLocal8Bit("创建裁切任务单失败"));
-					return;
-				}
+					// 保存XML文件
+					QString xmlPath = projectdir + "Mosaic/PSImageCropCmd_" + QString::number(ImageCropcurrentIndex) + ".xml";
+					QFile file(xmlPath);
+					if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
+						//logEdit->append(QString::fromLocal8Bit("****无法创建裁切任务单失败****"));
+						ModelMutex.unlock();
+						PROJECT_LOG_ERROR(m_imagePS->CurrentConfig, QString::fromLocal8Bit("创建裁切任务单失败"));
+						emit FunctionAbnormalExit(QString::fromLocal8Bit("创建裁切任务单失败"));
+						return;
+					}
 
-				QTextStream out(&file);
-				out.setCodec("UTF-8");
-				doc.save(out, 4);
-				file.close();
+					QTextStream out(&file);
+					out.setCodec("UTF-8");
+					doc.save(out, 4);
+					file.close();
 
-				if (!xmlPath.isEmpty()) {
-					ImageCroppXmlFiles.append(xmlPath);
-				}
+					if (!xmlPath.isEmpty()) {
+						ImageCroppXmlFiles.append(xmlPath);
+					}
 
-				// 处理下一个图像 
-				ImageCropcurrentIndex++;
-				if (ImageCropcurrentIndex < filePaths.size()) {
+					// 处理下一个图像 
+					ImageCropcurrentIndex++;
+					if (ImageCropcurrentIndex < filePaths.size()) {
+
+						QStringList remainingPaths;
+						remainingPaths.append(filePaths[ImageCropcurrentIndex]);
+
+						if (!remainingPaths.isEmpty()) {
+							IntersectCmd(ImageCroplocalInputPaths, remainingPaths, QString::fromLocal8Bit("Mosaic"), QString::fromLocal8Bit("Mosaic"));
+						}
+					}
+					else {
+						QObject::disconnect(this, &SystemConfig::intersectCmdFinished, nullptr, nullptr);
+						// 所有处理完成，重置索引 
+						ImageCropcurrentIndex = 0;
+						emit allIntersectCmdsFinished(); // 发射所有处理完成的信号 
+					}
+
+				});
+
+				// 开始处理第一个图像
+				if (!ImageCroplocalInputPaths.empty()) {
 
 					QStringList remainingPaths;
 					remainingPaths.append(filePaths[ImageCropcurrentIndex]);
@@ -10406,24 +11185,6 @@ void SystemConfig::ImageCropping(QStringList imagePath, QStringList polyShpPath,
 					if (!remainingPaths.isEmpty()) {
 						IntersectCmd(ImageCroplocalInputPaths, remainingPaths, QString::fromLocal8Bit("Mosaic"), QString::fromLocal8Bit("Mosaic"));
 					}
-				}
-				else {
-					QObject::disconnect(this, &SystemConfig::intersectCmdFinished, nullptr, nullptr);
-					// 所有处理完成，重置索引 
-					ImageCropcurrentIndex = 0;
-					emit allIntersectCmdsFinished(); // 发射所有处理完成的信号 
-				}
-
-			});
-
-			// 开始处理第一个图像
-			if (!ImageCroplocalInputPaths.empty()) {
-
-				QStringList remainingPaths;
-				remainingPaths.append(filePaths[ImageCropcurrentIndex]);
-
-				if (!remainingPaths.isEmpty()) {
-					IntersectCmd(ImageCroplocalInputPaths, remainingPaths, QString::fromLocal8Bit("Mosaic"), QString::fromLocal8Bit("Mosaic"));
 				}
 			}
 		}
@@ -10490,6 +11251,8 @@ void SystemConfig::SARImageFiltering(QStringList imagePath)
 	setProjectdir();
 	logEdit->append(QString::fromLocal8Bit("****SAR影像滤波****"));
 
+	imagePath = checkDuplicateImageNames(imagePath, QString::fromLocal8Bit("SAR影像滤波"));
+
 	// 获取界面参数
 	int SarFilterImageType = ui.ImageType_Box->currentIndex();
 	int fileterType = ui.FilteringMethod_Box->currentIndex();
@@ -10546,10 +11309,16 @@ void SystemConfig::SARImageFiltering(QStringList imagePath)
 	// 处理重复文件情况 
 	bool processAll = true;
 	if (duplicateCount > 0) {
-		QMessageBox::StandardButton reply = QMessageBox::question(nullptr,
-			QString::fromLocal8Bit("文件已存在"),
-			QString::fromLocal8Bit("已经存在%1个转换成果，是否重新转换?").arg(duplicateCount),
-			QMessageBox::Yes | QMessageBox::No);
+		QMessageBox::StandardButton reply = QMessageBox::Yes;
+		if (!m_unattendedMode) {
+			reply = QMessageBox::question(nullptr,
+				QString::fromLocal8Bit("文件已存在"),
+				QString::fromLocal8Bit("已经存在%1个转换成果，是否重新转换?").arg(duplicateCount),
+				QMessageBox::Yes | QMessageBox::No);
+		}
+		else {
+			reply = m_unattendedReOrthoExisting ? QMessageBox::Yes : QMessageBox::No;
+		}
 
 		processAll = (reply == QMessageBox::Yes);
 
@@ -10714,10 +11483,16 @@ void SystemConfig::ThumbnailGeneration(QStringList imagePath)
 	// 处理重复文件情况 
 	bool processAll = true;
 	if (duplicateCount > 0) {
-		QMessageBox::StandardButton reply = QMessageBox::question(nullptr,
-			QString::fromLocal8Bit("文件已存在"),
-			QString::fromLocal8Bit("已经存在%1个缩略图成果，是否重新生成?").arg(duplicateCount),
-			QMessageBox::Yes | QMessageBox::No);
+		QMessageBox::StandardButton reply = QMessageBox::Yes;
+		if (!m_unattendedMode) {
+			reply = QMessageBox::question(nullptr,
+				QString::fromLocal8Bit("文件已存在"),
+				QString::fromLocal8Bit("已经存在%1个缩略图成果，是否重新生成?").arg(duplicateCount),
+				QMessageBox::Yes | QMessageBox::No);
+		}
+		else {
+			reply = m_unattendedReOrthoExisting ? QMessageBox::Yes : QMessageBox::No;
+		}
 
 		processAll = (reply == QMessageBox::Yes);
 
@@ -10867,10 +11642,16 @@ void SystemConfig::CloudDetection()
 	// 处理重复文件情况 
 	bool processAll = true;
 	if (duplicateCount > 0) {
-		QMessageBox::StandardButton reply = QMessageBox::question(nullptr,
-			QString::fromLocal8Bit("文件已存在"),
-			QString::fromLocal8Bit("已经存在%1个云检成果，是否重新生成?").arg(duplicateCount),
-			QMessageBox::Yes | QMessageBox::No);
+		QMessageBox::StandardButton reply = QMessageBox::Yes;
+		if (!m_unattendedMode) {
+			reply = QMessageBox::question(nullptr,
+				QString::fromLocal8Bit("文件已存在"),
+				QString::fromLocal8Bit("已经存在%1个云检成果，是否重新生成?").arg(duplicateCount),
+				QMessageBox::Yes | QMessageBox::No);
+		}
+		else {
+			reply = m_unattendedReOrthoExisting ? QMessageBox::Yes : QMessageBox::No;
+		}
 
 		processAll = (reply == QMessageBox::Yes);
 
@@ -11045,17 +11826,21 @@ void SystemConfig::OrthoRectificationFusion(QStringList DEMReferencefilename, QS
 			connections.clear();
 			m_imagePS->setWorkProcessflag(false);
 			setProjectdir();
-			// 添加弹窗询问是否删除中间数据
-			QMessageBox::StandardButton reply;
-			reply = QMessageBox::question(
-				m_imagePS,
-				QString::fromLocal8Bit("删除确认"),
-				QString::fromLocal8Bit("是否要删除中间处理数据？"),
-				QMessageBox::Yes | QMessageBox::No,
-				QMessageBox::No
-			);
+			// 无人值守模式按配置策略自动决策，人工模式保持原弹窗交互
+			bool deleteIntermediate = m_unattendedMode ? m_unattendedDeleteIntermediate : false;
+			if (!m_unattendedMode) {
+				QMessageBox::StandardButton reply;
+				reply = QMessageBox::question(
+					m_imagePS,
+					QString::fromLocal8Bit("删除确认"),
+					QString::fromLocal8Bit("是否要删除中间处理数据？"),
+					QMessageBox::Yes | QMessageBox::No,
+					QMessageBox::No
+				);
+				deleteIntermediate = (reply == QMessageBox::Yes);
+			}
 
-			if (reply == QMessageBox::Yes) {
+			if (deleteIntermediate) {
 				deleteFilesInAllSubfolders(projectdir);
 				logEdit->append(QString::fromLocal8Bit("已删除中间处理数据"));
 			}
@@ -11079,17 +11864,21 @@ void SystemConfig::OrthoRectificationFusion(QStringList DEMReferencefilename, QS
 			connections.clear();
 			m_imagePS->setWorkProcessflag(false);
 			setProjectdir();
-			// 添加弹窗询问是否删除中间数据
-			QMessageBox::StandardButton reply;
-			reply = QMessageBox::question(
-				m_imagePS,
-				QString::fromLocal8Bit("删除确认"),
-				QString::fromLocal8Bit("是否要删除中间处理数据？"),
-				QMessageBox::Yes | QMessageBox::No,
-				QMessageBox::No
-			);
+			// 无人值守模式按配置策略自动决策，人工模式保持原弹窗交互
+			bool deleteIntermediate = m_unattendedMode ? m_unattendedDeleteIntermediate : false;
+			if (!m_unattendedMode) {
+				QMessageBox::StandardButton reply;
+				reply = QMessageBox::question(
+					m_imagePS,
+					QString::fromLocal8Bit("删除确认"),
+					QString::fromLocal8Bit("是否要删除中间处理数据？"),
+					QMessageBox::Yes | QMessageBox::No,
+					QMessageBox::No
+				);
+				deleteIntermediate = (reply == QMessageBox::Yes);
+			}
 
-			if (reply == QMessageBox::Yes) {
+			if (deleteIntermediate) {
 				deleteFilesInAllSubfolders(projectdir);
 				logEdit->append(QString::fromLocal8Bit("已删除中间处理数据"));
 			}
@@ -11321,10 +12110,19 @@ void SystemConfig::OrthoRectificationFusion(QStringList DEMReferencefilename, QS
 				int num = duplicateFiles.size();
 				QString message = QString::fromLocal8Bit("已经存在%1个纠正成果，是否重新纠正？").arg(num);
 
-				QMessageBox::StandardButton reply;
-				reply = QMessageBox::question(this, QString::fromLocal8Bit("纠正成果确认"),
-					message,
-					QMessageBox::Yes | QMessageBox::No);
+				QMessageBox::StandardButton reply = QMessageBox::Yes;
+				if (!m_unattendedMode) {
+					reply = QMessageBox::question(this, QString::fromLocal8Bit("纠正成果确认"),
+						message,
+						QMessageBox::Yes | QMessageBox::No);
+				}
+				else {
+					// 无人值守模式：按预设生产配置自动决策，不弹窗
+					reply = m_unattendedReOrthoExisting ? QMessageBox::Yes : QMessageBox::No;
+					logEdit->append(message + (m_unattendedReOrthoExisting
+						? QString::fromLocal8Bit(" 无人值守：按配置重新纠正")
+						: QString::fromLocal8Bit(" 无人值守：按配置跳过重复成果")));
+				}
 
 				if (reply == QMessageBox::No) {
 					// 如果所有文件都重复且用户选择不重新处理，则直接退出 
@@ -11502,7 +12300,9 @@ void SystemConfig::OrthoRectificationFusion(QStringList DEMReferencefilename, QS
 			if (dataModelConfig->ui.tableWidget_2->rowCount() == 0) {
 				PROJECT_LOG_WARNING(m_imagePS->CurrentConfig, QString::fromLocal8Bit("连接点匹配 没有可用的匹配模型，请先构建连接点匹配模型！"));
 
-				QMessageBox::warning(this, u8"警告", QString::fromLocal8Bit("没有可用的匹配模型，请先构建连接点匹配模型！"));
+				if (!m_unattendedMode) {
+					QMessageBox::warning(this, u8"警告", QString::fromLocal8Bit("没有可用的匹配模型，请先构建连接点匹配模型！"));
+				}
 				emit FunctionAbnormalExit(QString::fromLocal8Bit("****没有可用的匹配模型，请先构建连接点匹配模型！"));
 				return;
 			}
@@ -11703,6 +12503,8 @@ void SystemConfig::cancelButtonSlot()
 
 	if (msgBox.exec() == QMessageBox::Yes) {
 		loadSettings();
+		// 影像求交配置以工程 config.json 为准，避免取消后被 ini 旧值覆盖
+		loadImageIntersectConfigFromProject();
 		this->reject(); // 关闭对话框并返回 QDialog::Rejected
 	}
 }
@@ -11724,6 +12526,8 @@ void SystemConfig::closeEvent(QCloseEvent *event)
 	//	QMessageBox::Yes | QMessageBox::No) == QMessageBox::Yes)
 	//{
 		loadSettings();
+		// 影像求交配置以工程 config.json 为准，避免被 ini 旧值覆盖
+		loadImageIntersectConfigFromProject();
 		this->reject(); // 关闭对话框并返回 QDialog::Rejected 
 	//}
 }
@@ -12103,7 +12907,7 @@ bool SystemConfig::readMapFromXml(QMap<QString, bool>& mapData, const QString& m
 	QString errorMsg;
 	int errorLine, errorColumn;
 	if (!doc.setContent(&file, &errorMsg, &errorLine, &errorColumn)) {
-        PROJECT_LOG_WARNING(m_imagePS->CurrentConfig, QString::fromLocal8Bit("TmpOutPath.xml文件解析失败") + QString::number(errorLine) + "column" + QString::number(errorColumn) + ":" + errorMsg);
+		PROJECT_LOG_WARNING(m_imagePS->CurrentConfig, QString::fromLocal8Bit("TmpOutPath.xml文件解析失败") + QString::number(errorLine) + "column" + QString::number(errorColumn) + ":" + errorMsg);
 
 		//qWarning() << "XML parse error at line" << errorLine << "column" << errorColumn
 		//	<< ":" << errorMsg;
@@ -12115,7 +12919,7 @@ bool SystemConfig::readMapFromXml(QMap<QString, bool>& mapData, const QString& m
 	// 获取根节点 
 	QDomElement root = doc.documentElement();
 	if (root.isNull() || root.tagName() != "TmpPath") {
-        PROJECT_LOG_WARNING(m_imagePS->CurrentConfig, QString::fromLocal8Bit("TmpOutPath.xml文件解析失败"));
+		PROJECT_LOG_WARNING(m_imagePS->CurrentConfig, QString::fromLocal8Bit("TmpOutPath.xml文件解析失败"));
 
 		//qWarning() << "Invalid root node or missing TmpPath tag";
 		return false;
@@ -12327,7 +13131,7 @@ QStringList SystemConfig::createDodgingControlFile(
 		//root.appendChild(comment);
 
 		// 写入文件 
-		QString xmlPath = outputDir + "/control_PSDodgingCmd" + QString::number(index) + ".xml";
+		QString xmlPath = PublicFunctions::buildImageOutputPath(outputDir, filename, QString(), "xml");
 		QFile file(xmlPath);
 		if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
 			PROJECT_LOG_ERROR(m_imagePS->CurrentConfig, xmlPath + QString::fromLocal8Bit("任务单创建失败"));
@@ -12372,21 +13176,119 @@ void SystemConfig::createFreeNetworkDodgingPlusFile(
 		outputDir =  "Dodging";
 	}
 
-	// 初始化处理 
-	if (createFNDPlusFilecurrentIndex == 0) {
-		FreeNetwork_PSDodging_plusXmlFiles.clear();
-		QObject::disconnect(this, &SystemConfig::intersectCmdFinished, nullptr, nullptr);
+	FreeNetwork_PSDodging_plusXmlFiles.clear();
 
-		// 建立新连接 - 每次IntersectCmd完成后处理 
-		QObject::connect(this, &SystemConfig::intersectCmdFinished, this, [this, outputDir]() {
-			// 处理当前索引对应的结果
-			QString xmlPath = processCurrentImage(createFNDPlusFilecurrentIndex, createFNDPluslocalInputPaths, createFNDPluslocalDodgingTemplateLibDir);
+	// ====== 共享 helper：把 indexedNaming 的 TargetFile{i}_Image.txt 过滤自身后写到 TargetFile0_Image.txt ======
+	auto copyFilteredForProcessCurrentImage = [&](int index) {
+		QString srcPath = projectdir + outputDir + "/TargetFile" + QString::number(index) + QString::fromLocal8Bit("_Image.txt");
+		QString tmpPath = projectdir + outputDir + "/TargetFile0_Image.txt";
+		QString mainImage = createFNDPluslocalInputPaths[index];
+		QString mainNorm = QDir::cleanPath(mainImage);
+
+		QFile srcFile(srcPath);
+		if (!srcFile.open(QIODevice::ReadOnly | QIODevice::Text)) {
+			return;
+		}
+		QTextStream in(&srcFile);
+		QStringList filteredLines;
+		int skippedCount = 0;
+
+		// 第一行是文件总数，后面每行一个路径
+		int lineCount = 0;
+		int origTotal = 0;
+		while (!in.atEnd()) {
+			QString line = in.readLine().trimmed();
+			lineCount++;
+			if (lineCount == 1) {
+				origTotal = line.toInt();
+				continue;
+			}
+			if (!line.isEmpty()) {
+				if (QDir::cleanPath(line) == mainNorm) {
+					skippedCount++;
+					continue; // 排除主影像自身（原生 remainingPaths 也排除了它）
+				}
+				filteredLines.append(line);
+			}
+		}
+		srcFile.close();
+
+		// 写入 TargetFile0_Image.txt，第一行更新实际数量
+		QFile::remove(tmpPath);
+		QFile tmpFile(tmpPath);
+		if (tmpFile.open(QIODevice::WriteOnly | QIODevice::Text)) {
+			QTextStream out(&tmpFile);
+			out.setCodec("ANSI");
+			out << QString::number(filteredLines.size()) << "\n";
+			for (const QString& p : filteredLines) {
+				out << p << "\n";
+			}
+			tmpFile.close();
+		}
+	};
+
+	if (ui.intersect_useEngineCheckBox->isChecked()) {
+		// ======== 自研引擎路径 ========
+		ImageIntersectConfig cfg = ImageIntersectConfig::load(projectdir);
+		ImageIntersectEngine engine(projectdir, cfg);
+		QMap<QString, QStringList> ignoreMap;
+		QString err;
+		if (!engine.ensureIntersections(createFNDPluslocalInputPaths, createFNDPluslocalInputPaths,
+				QString::fromLocal8Bit("Image"), ignoreMap, nullptr, nullptr)) {
+			PROJECT_LOG_ERROR(m_imagePS->CurrentConfig, QString::fromLocal8Bit("自由网匀色Plus: 自研引擎求交失败"));
+			emit FunctionAbnormalExit(QString::fromLocal8Bit("自由网匀色Plus"));
+			return;
+		}
+		engine.writeLegacyLists(projectdir + outputDir,
+			true, createFNDPluslocalInputPaths, QString::fromLocal8Bit("Image"), &err);
+
+		// 手动循环逐个处理，等价于原生逐对 IntersectCmd 的消费者触发
+		for (int i = 0; i < createFNDPluslocalInputPaths.size(); ++i) {
+			copyFilteredForProcessCurrentImage(i);
+			QString xmlPath = processCurrentImage(i, createFNDPluslocalInputPaths, createFNDPluslocalDodgingTemplateLibDir);
 			if (!xmlPath.isEmpty()) {
 				FreeNetwork_PSDodging_plusXmlFiles.append(xmlPath);
 			}
-			// 处理下一个图像 
-			createFNDPlusFilecurrentIndex++;
-			if (createFNDPlusFilecurrentIndex < createFNDPluslocalInputPaths.size()) {
+		}
+		createFNDPlusFilecurrentIndex = 0;
+		emit allIntersectCmdsFinished();
+	}
+	else {
+		// ======== 原生路径：完全不动 ========
+		// 初始化处理 
+		if (createFNDPlusFilecurrentIndex == 0) {
+			QObject::disconnect(this, &SystemConfig::intersectCmdFinished, nullptr, nullptr);
+
+			// 建立新连接 - 每次IntersectCmd完成后处理 
+			QObject::connect(this, &SystemConfig::intersectCmdFinished, this, [this, outputDir]() {
+				// 处理当前索引对应的结果
+				QString xmlPath = processCurrentImage(createFNDPlusFilecurrentIndex, createFNDPluslocalInputPaths, createFNDPluslocalDodgingTemplateLibDir);
+				if (!xmlPath.isEmpty()) {
+					FreeNetwork_PSDodging_plusXmlFiles.append(xmlPath);
+				}
+				// 处理下一个图像 
+				createFNDPlusFilecurrentIndex++;
+				if (createFNDPlusFilecurrentIndex < createFNDPluslocalInputPaths.size()) {
+					QStringList mainImagePath;
+					mainImagePath.append(createFNDPluslocalInputPaths[createFNDPlusFilecurrentIndex]);
+
+					QStringList remainingPaths = createFNDPluslocalInputPaths;
+					remainingPaths.removeAt(createFNDPlusFilecurrentIndex);
+
+					if (!remainingPaths.isEmpty()) {
+						IntersectCmd(remainingPaths, mainImagePath, QString::fromLocal8Bit("Image"), outputDir);
+					}
+				}
+				else {
+					QObject::disconnect(this, &SystemConfig::intersectCmdFinished, nullptr, nullptr);
+					// 所有处理完成，重置索引 
+					createFNDPlusFilecurrentIndex = 0;
+					emit allIntersectCmdsFinished(); // 发射所有处理完成的信号 
+				}
+			});
+
+			// 开始处理第一个图像
+			if (!createFNDPluslocalInputPaths.empty()) {
 				QStringList mainImagePath;
 				mainImagePath.append(createFNDPluslocalInputPaths[createFNDPlusFilecurrentIndex]);
 
@@ -12396,25 +13298,6 @@ void SystemConfig::createFreeNetworkDodgingPlusFile(
 				if (!remainingPaths.isEmpty()) {
 					IntersectCmd(remainingPaths, mainImagePath, QString::fromLocal8Bit("Image"), outputDir);
 				}
-			}
-			else {
-				QObject::disconnect(this, &SystemConfig::intersectCmdFinished, nullptr, nullptr);
-				// 所有处理完成，重置索引 
-				createFNDPlusFilecurrentIndex = 0;
-				emit allIntersectCmdsFinished(); // 发射所有处理完成的信号 
-			}
-		});
-
-		// 开始处理第一个图像
-		if (!createFNDPluslocalInputPaths.empty()) {
-			QStringList mainImagePath;
-			mainImagePath.append(createFNDPluslocalInputPaths[createFNDPlusFilecurrentIndex]);
-
-			QStringList remainingPaths = createFNDPluslocalInputPaths;
-			remainingPaths.removeAt(createFNDPlusFilecurrentIndex);
-
-			if (!remainingPaths.isEmpty()) {
-				IntersectCmd(remainingPaths, mainImagePath, QString::fromLocal8Bit("Image"), outputDir);
 			}
 		}
 	}
@@ -12430,6 +13313,12 @@ QString  SystemConfig::processCurrentImage(int index, const QStringList& inputIm
 {
 	// 从UI控件获取参数值
 	int ProcessingMethod = ui.imageEventColor_eventLightColorFunBox->currentIndex();
+	if (ProcessingMethod == 5){
+		ProcessingMethod = 6;
+	}
+	else if (ProcessingMethod == 6) {
+		ProcessingMethod = 7;
+	}
 	int AdjustClearnessType = ui.imageEventColor_improveClarityBox->currentIndex();
 
 	int BlockSize = ui.lineEdit_15->text().toInt();
@@ -13009,6 +13898,12 @@ QStringList SystemConfig::createFreeNetworkDodgingFile(
 {
 	// 从UI控件获取参数值 
 	int ProcessingMethod = ui.imageEventColor_eventLightColorFunBox->currentIndex();
+	if (ProcessingMethod == 5) {
+		ProcessingMethod = 6;
+	}
+	else if (ProcessingMethod == 6) {
+		ProcessingMethod = 7;
+	}
 	int AdjustClearnessType = ui.imageEventColor_improveClarityBox->currentIndex();
 	int MaskMethod = ui.comboBox_2->currentIndex();
 
@@ -13150,7 +14045,7 @@ QStringList SystemConfig::createFreeNetworkDodgingFile(
 		QDomComment comment = doc.createComment(QString::fromLocal8Bit(" 适用于自由网匀色方法、控制网匀色Plus"));
 
 		// 写入文件 
-		QString xmlPath = QDir(projectdir).filePath(outputDir + "/FreeNetwork_DodgingCmd" + QString::number(index) + ".xml");
+		QString xmlPath = PublicFunctions::buildImageOutputPath(projectdir + outputDir + "/", filename, QString(), "xml");
 		QFile file(xmlPath);
 		if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
 			PROJECT_LOG_ERROR(m_imagePS->CurrentConfig, xmlPath + QString::fromLocal8Bit("任务单创建失败"));
@@ -13223,8 +14118,9 @@ QString SystemConfig::createCalDodgingCoefFile(
 	}
 
 	QString path = dir.absolutePath();
-	//QString outputPath = tmp;
-	outDir.appendChild(doc.createTextNode(path + "/"));
+	QString outputPath = tmp;
+	//outDir.appendChild(doc.createTextNode(path + "/"));
+	outDir.appendChild(doc.createTextNode(outputPath));
 	root.appendChild(outDir);
 	bool CreateOverViewFilebool = ui.checkBox_36->isChecked();
 	// 3. 添加CreateOverViewFile节点 
@@ -13931,6 +14827,45 @@ void SystemConfig::deleteProcessingNode()
 }
 /////////////////////////////////
 
+/**
+ * @brief 同名影像冲突保护
+ * 成果文件名统一为影像名后，去扩展名同名的影像会写入同一路径并互相覆盖。
+ * 手动模式：弹窗提示并跳过重复项；无人值守模式：仅记录错误日志并跳过重复项。
+ * @param images 待处理影像列表
+ * @param moduleTitle 模块名称（用于日志与提示）
+ * @return 去重后的影像列表（保留首次出现顺序）
+ */
+QStringList SystemConfig::checkDuplicateImageNames(const QStringList& images, const QString& moduleTitle)
+{
+	if (images.size() < 2)
+		return images;
+
+	QSet<QString> seen;
+	QStringList uniqueImages;
+	QStringList conflicts;
+	for (const QString& imagePath : images) {
+		const QString baseName = QFileInfo(imagePath).completeBaseName();
+		if (seen.contains(baseName)) {
+			conflicts.append(baseName + QString::fromLocal8Bit(" → ") + imagePath);
+			continue;
+		}
+		seen.insert(baseName);
+		uniqueImages.append(imagePath);
+	}
+
+	if (conflicts.isEmpty())
+		return images;
+
+	const QString message = moduleTitle
+		+ QString::fromLocal8Bit(": 存在同名影像，已跳过重复项以避免成果互相覆盖：\n")
+		+ conflicts.join("\n");
+	PROJECT_LOG_ERROR(m_imagePS->CurrentConfig, message);
+	if (!m_unattendedMode) {
+		QMessageBox::warning(this, QString::fromLocal8Bit("同名影像冲突"), message);
+	}
+	return uniqueImages;
+}
+
 QStringList SystemConfig::filterSatelliteImagesByColumn(const QStringList& fileList, int col) const
 {
 	if (col < 0 || col >= m_imagePS->ui.sateImageDataList_TableW->columnCount()) {
@@ -14010,7 +14945,7 @@ void SystemConfig::terminateAllProcesses()
 	else {
 		// 如果tryLock成功，说明锁未被占用，需要立即释放 
 		//qDebug() << "Mutex was not locked";
-        PROJECT_LOG_WARNING(m_imagePS->CurrentConfig, QString::fromLocal8Bit("Mutex was not locked"));
+		PROJECT_LOG_WARNING(m_imagePS->CurrentConfig, QString::fromLocal8Bit("Mutex was not locked"));
 		ModelMutex.unlock();
 	}
 	if (m_systemProcessesFlag)
@@ -14033,6 +14968,82 @@ QString SystemConfig::getGlobalShpFileValue() const {
 
 bool SystemConfig::getGlobalDEM() const {
 	return ui.checkBox_72->isChecked();
+}
+
+QString SystemConfig::getGlobalDemFilePath() const {
+	QString exeDir = QCoreApplication::applicationDirPath();
+	QDir dir(exeDir);
+	QString tmpPath = dir.absolutePath();
+#ifdef Q_OS_LINUX
+	return tmpPath + "/linux64/etc/globaldem/globaldem.jp2";
+#else
+	return tmpPath + "/Software/etc/globaldem/globaldem.jp2";
+#endif
+}
+
+QString SystemConfig::operatorDisplayNameFromPath(const QString& operatorPath) {
+	QFileInfo fi(operatorPath);
+	return fi.completeBaseName();  // "Software/DsmMatch_64/PSOrthoCmd.exe" → "PSOrthoCmd"
+}
+
+QStringList SystemConfig::collectLogErrors(const QString& logFilePath) const {
+	QStringList errors;
+	if (!QFile::exists(logFilePath)) {
+		// 算子成功时可能只写 stdout 不写 log, 缺失不是错误
+		return errors;
+	}
+	QFile file(logFilePath);
+	if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+		PROJECT_LOG_WARNING(m_imagePS->CurrentConfig,
+			QString::fromLocal8Bit("读取算子log文件失败: ") + logFilePath);
+		return errors;
+	}
+	QTextStream in(&file);
+	while (!in.atEnd()) {
+		QString line = in.readLine().trimmed();
+		if (line.startsWith("[ERROR]")) {
+			errors.append(line);
+		}
+	}
+	file.close();
+	return errors;
+}
+
+void SystemConfig::reportLogErrorsIfAny(const QString& logFilePath,
+	const QString& moduleTitle, const QString& taskDesc, const QString& operatorDisplayName)
+{
+	QStringList errors = collectLogErrors(logFilePath);
+	if (errors.isEmpty()) return;
+
+	// 取 log 文件名, 不含后缀
+	QString logFileName = QFileInfo(logFilePath).fileName();
+
+	QStringList shortLines;
+	int maxLines = 10;
+	for (int i = 0; i < errors.size() && i < maxLines; ++i) {
+		shortLines.append(errors.at(i));
+	}
+	QString body = shortLines.join("\n");
+	if (errors.size() > maxLines) {
+		body += QString("\n... 其余 %1 行省略").arg(errors.size() - maxLines);
+	}
+
+	// 模块标题去掉界面用的"****"前缀, 便于弹窗阅读
+	QString cleanTitle = moduleTitle;
+	cleanTitle.remove('*');
+
+	QString msg = QString::fromLocal8Bit("[%1 %2] 报错:\n%4\n(来自: %5, 完整错误共 %6 行)")
+		.arg(moduleTitle, taskDesc, body, logFileName, QString::number(errors.size()));
+
+	logEdit->append(msg);
+	PROJECT_LOG_ERROR(m_imagePS->CurrentConfig, msg);
+
+	//// 延迟到当前 finished 回调栈完全退出后再弹窗:
+	//// 模态弹窗的局部事件循环会在回调执行期间分发其他task的finished信号,
+	//// 造成回调重入 → ModelMutex二次unlock + 收尾信号二次emit → 崩溃
+	//QTimer::singleShot(0, this, [this, msg]() {
+	//	QMessageBox::warning(this, QString::fromLocal8Bit("算子运行报错"), msg, QMessageBox::Ok);
+	//});
 }
 
 bool SystemConfig::getprogressBarInitialized() {

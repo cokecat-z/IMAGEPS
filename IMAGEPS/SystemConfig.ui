@@ -162,21 +162,19 @@ QCheckBox::indicator:disabled {
           <string notr="true">background-color: rgb(255, 255, 255);</string>
          </property>
          <property name="currentIndex">
-          <number>10</number>
+          <number>3</number>
          </property>
          <widget class="QWidget" name="page"/>
          <widget class="QWidget" name="runEnviron_Page">
-          <widget class="QGroupBox" name="groupBox_23">
-           <property name="geometry">
-            <rect>
-             <x>30</x>
-             <y>20</y>
-             <width>581</width>
-             <height>321</height>
-            </rect>
-           </property>
-           <property name="styleSheet">
-            <string notr="true">/* QGroupBox 圆角边框样式 */
+          <layout class="QGridLayout" name="gridLayout_56">
+           <item row="0" column="0">
+            <layout class="QGridLayout" name="gridLayout_55" columnstretch="2,1">
+             <item row="0" column="0">
+              <layout class="QVBoxLayout" name="verticalLayout_18">
+               <item>
+                <widget class="QGroupBox" name="groupBox_23">
+                 <property name="styleSheet">
+                  <string notr="true">/* QGroupBox 圆角边框样式 */
 QGroupBox {
     border: 1.5px solid #00a99d;   
     border-radius: 8px;           /* 8像素圆角 */
@@ -190,162 +188,366 @@ QGroupBox::title {
     left: 10px;                   /* 标题左边距 */
     padding: 0 5px;               /* 标题内边距 */
 }</string>
-           </property>
-           <property name="title">
-            <string>运行环境</string>
-           </property>
-           <layout class="QFormLayout" name="formLayout_12">
-            <property name="fieldGrowthPolicy">
-             <enum>QFormLayout::AllNonFixedFieldsGrow</enum>
-            </property>
-            <item row="0" column="0" colspan="2">
-             <layout class="QFormLayout" name="formLayout_11">
-              <item row="1" column="0" colspan="2">
-               <layout class="QVBoxLayout" name="verticalLayout_3" stretch="1,1">
-                <property name="spacing">
-                 <number>3</number>
-                </property>
-                <item>
-                 <widget class="QCheckBox" name="runEnviron_showCheckBox">
-                  <property name="font">
-                   <font>
-                    <family>Source Han Sans SC Medium</family>
-                    <pointsize>9</pointsize>
-                    <weight>50</weight>
-                    <italic>false</italic>
-                    <bold>false</bold>
-                   </font>
+                 </property>
+                 <property name="title">
+                  <string>运行环境</string>
+                 </property>
+                 <layout class="QFormLayout" name="formLayout_12">
+                  <property name="fieldGrowthPolicy">
+                   <enum>QFormLayout::AllNonFixedFieldsGrow</enum>
                   </property>
-                  <property name="text">
-                   <string>单机模式下显示运行窗口</string>
-                  </property>
-                 </widget>
-                </item>
-                <item>
-                 <widget class="QCheckBox" name="runEnviron_highSpeedCheckBox">
-                  <property name="font">
-                   <font>
-                    <family>Source Han Sans SC Medium</family>
-                    <pointsize>9</pointsize>
-                    <weight>50</weight>
-                    <italic>false</italic>
-                    <bold>false</bold>
-                   </font>
-                  </property>
-                  <property name="autoFillBackground">
-                   <bool>false</bool>
-                  </property>
-                  <property name="text">
-                   <string>启用高性能运算模式</string>
-                  </property>
-                  <property name="autoExclusive">
-                   <bool>false</bool>
-                  </property>
-                  <property name="tristate">
-                   <bool>false</bool>
-                  </property>
-                 </widget>
-                </item>
-               </layout>
-              </item>
-              <item row="0" column="0" colspan="2">
-               <layout class="QVBoxLayout" name="verticalLayout_4">
-                <property name="spacing">
-                 <number>30</number>
-                </property>
-                <item>
-                 <layout class="QVBoxLayout" name="verticalLayout_2" stretch="1,2">
-                  <property name="spacing">
-                   <number>0</number>
-                  </property>
-                  <item>
-                   <widget class="QLabel" name="runEnviron_runLabel">
-                    <property name="font">
-                     <font>
-                      <family>Source Han Sans SC Medium</family>
-                      <pointsize>9</pointsize>
-                      <weight>7</weight>
-                      <italic>false</italic>
-                      <bold>false</bold>
-                     </font>
+                  <item row="0" column="0" colspan="2">
+                   <layout class="QFormLayout" name="formLayout_11">
+                    <item row="1" column="0" colspan="2">
+                     <layout class="QVBoxLayout" name="verticalLayout_3" stretch="1,1">
+                      <property name="spacing">
+                       <number>3</number>
+                      </property>
+                      <item>
+                       <widget class="QCheckBox" name="runEnviron_showCheckBox">
+                        <property name="font">
+                         <font>
+                          <family>Source Han Sans SC Medium</family>
+                          <pointsize>9</pointsize>
+                          <weight>50</weight>
+                          <italic>false</italic>
+                          <bold>false</bold>
+                         </font>
+                        </property>
+                        <property name="text">
+                         <string>单机模式下显示运行窗口</string>
+                        </property>
+                       </widget>
+                      </item>
+                      <item>
+                       <widget class="QCheckBox" name="runEnviron_highSpeedCheckBox">
+                        <property name="font">
+                         <font>
+                          <family>Source Han Sans SC Medium</family>
+                          <pointsize>9</pointsize>
+                          <weight>50</weight>
+                          <italic>false</italic>
+                          <bold>false</bold>
+                         </font>
+                        </property>
+                        <property name="autoFillBackground">
+                         <bool>false</bool>
+                        </property>
+                        <property name="text">
+                         <string>启用高性能运算模式</string>
+                        </property>
+                        <property name="autoExclusive">
+                         <bool>false</bool>
+                        </property>
+                        <property name="tristate">
+                         <bool>false</bool>
+                        </property>
+                       </widget>
+                      </item>
+                     </layout>
+                    </item>
+                    <item row="0" column="0" colspan="2">
+                     <layout class="QVBoxLayout" name="verticalLayout_4">
+                      <property name="spacing">
+                       <number>30</number>
+                      </property>
+                      <item>
+                       <layout class="QVBoxLayout" name="verticalLayout_2" stretch="1,2">
+                        <property name="spacing">
+                         <number>0</number>
+                        </property>
+                        <item>
+                         <widget class="QLabel" name="runEnviron_runLabel">
+                          <property name="font">
+                           <font>
+                            <family>Source Han Sans SC Medium</family>
+                            <pointsize>9</pointsize>
+                            <weight>7</weight>
+                            <italic>false</italic>
+                            <bold>false</bold>
+                           </font>
+                          </property>
+                          <property name="text">
+                           <string>运行模式：</string>
+                          </property>
+                         </widget>
+                        </item>
+                        <item>
+                         <widget class="QComboBox" name="runEnviron_runBox">
+                          <property name="maximumSize">
+                           <size>
+                            <width>16777215</width>
+                            <height>16777215</height>
+                           </size>
+                          </property>
+                          <property name="font">
+                           <font>
+                            <family>Source Han Sans SC Medium</family>
+                            <pointsize>9</pointsize>
+                            <weight>7</weight>
+                            <italic>false</italic>
+                            <bold>false</bold>
+                           </font>
+                          </property>
+                         </widget>
+                        </item>
+                       </layout>
+                      </item>
+                      <item>
+                       <layout class="QVBoxLayout" name="verticalLayout_5" stretch="1,2">
+                        <property name="spacing">
+                         <number>0</number>
+                        </property>
+                        <item>
+                         <widget class="QLabel" name="runEnviron_taskLabel">
+                          <property name="font">
+                           <font>
+                            <family>Source Han Sans SC Medium</family>
+                            <pointsize>9</pointsize>
+                            <weight>7</weight>
+                            <italic>false</italic>
+                            <bold>false</bold>
+                           </font>
+                          </property>
+                          <property name="text">
+                           <string>任务数：</string>
+                          </property>
+                         </widget>
+                        </item>
+                        <item>
+                         <widget class="QComboBox" name="runEnviron_taskBox">
+                          <property name="maximumSize">
+                           <size>
+                            <width>16777215</width>
+                            <height>16777215</height>
+                           </size>
+                          </property>
+                          <property name="font">
+                           <font>
+                            <family>Source Han Sans SC Medium</family>
+                            <pointsize>9</pointsize>
+                            <weight>7</weight>
+                            <italic>false</italic>
+                            <bold>false</bold>
+                           </font>
+                          </property>
+                          <property name="maxCount">
+                           <number>32</number>
+                          </property>
+                         </widget>
+                        </item>
+                       </layout>
+                      </item>
+                     </layout>
+                    </item>
+                   </layout>
+                  </item>
+                 </layout>
+                </widget>
+               </item>
+               <item>
+                <widget class="QGroupBox" name="groupBox_25">
+                 <property name="styleSheet">
+                  <string notr="true">/* QGroupBox 圆角边框样式 */
+QGroupBox {
+    border: 1.5px solid #00a99d;   
+    border-radius: 8px;           /* 8像素圆角 */
+    margin-top: 1ex;              /* 留出标题空间 */
+    font-weight: bold;            /* 标题加粗 */
+}
+ 
+/* QGroupBox 标题样式 */
+QGroupBox::title {
+    subcontrol-origin: margin;
+    left: 10px;                   /* 标题左边距 */
+    padding: 0 5px;               /* 标题内边距 */
+}</string>
+                 </property>
+                 <property name="title">
+                  <string>影像求交</string>
+                 </property>
+                 <layout class="QGridLayout" name="gridLayout_54">
+                  <item row="3" column="0">
+                   <layout class="QHBoxLayout" name="horizontalLayout_121">
+                    <item>
+                     <widget class="QLabel" name="intersect_thresholdLabel">
+                      <property name="text">
+                       <string>相交判断阈值:</string>
+                      </property>
+                     </widget>
+                    </item>
+                    <item>
+                     <widget class="QDoubleSpinBox" name="intersect_thresholdBox">
+                      <property name="toolTip">
+                       <string>交集面积占较小影像面积的百分比，0 表示只要有实际面积重叠即算相交</string>
+                      </property>
+                      <property name="wrapping">
+                       <bool>false</bool>
+                      </property>
+                      <property name="showGroupSeparator" stdset="0">
+                       <bool>false</bool>
+                      </property>
+                      <property name="suffix">
+                       <string> %</string>
+                      </property>
+                      <property name="decimals">
+                       <number>2</number>
+                      </property>
+                      <property name="minimum">
+                       <double>0.000000000000000</double>
+                      </property>
+                      <property name="maximum">
+                       <double>100.000000000000000</double>
+                      </property>
+                      <property name="singleStep">
+                       <double>1.000000000000000</double>
+                      </property>
+                      <property name="value">
+                       <double>0.000000000000000</double>
+                      </property>
+                     </widget>
+                    </item>
+                   </layout>
+                  </item>
+                  <item row="2" column="0">
+                   <layout class="QHBoxLayout" name="horizontalLayout_120">
+                    <item>
+                     <widget class="QLabel" name="intersect_originalRangeLabel">
+                      <property name="text">
+                       <string>原始影像范围:</string>
+                      </property>
+                     </widget>
+                    </item>
+                    <item>
+                     <widget class="QComboBox" name="intersect_originalRangeBox">
+                      <property name="toolTip">
+                       <string>原始影像参与求交的范围：外接矩形或实际有效像素范围</string>
+                      </property>
+                      <property name="currentIndex">
+                       <number>0</number>
+                      </property>
+                      <item>
+                       <property name="text">
+                        <string>外接矩形</string>
+                       </property>
+                      </item>
+                      <item>
+                       <property name="text">
+                        <string>实际有效像素范围</string>
+                       </property>
+                      </item>
+                     </widget>
+                    </item>
+                   </layout>
+                  </item>
+                  <item row="1" column="0">
+                   <layout class="QHBoxLayout" name="horizontalLayout_119">
+                    <item>
+                     <widget class="QLabel" name="intersect_referenceRangeLabel">
+                      <property name="text">
+                       <string>参考影像范围:</string>
+                      </property>
+                     </widget>
+                    </item>
+                    <item>
+                     <widget class="QComboBox" name="intersect_referenceRangeBox">
+                      <property name="toolTip">
+                       <string>参考影像参与求交的范围：外接矩形或实际有效像素范围</string>
+                      </property>
+                      <property name="currentIndex">
+                       <number>1</number>
+                      </property>
+                      <item>
+                       <property name="text">
+                        <string>外接矩形</string>
+                       </property>
+                      </item>
+                      <item>
+                       <property name="text">
+                        <string>实际有效像素范围</string>
+                       </property>
+                      </item>
+                     </widget>
+                    </item>
+                   </layout>
+                  </item>
+                  <item row="4" column="0">
+                   <layout class="QHBoxLayout" name="horizontalLayout_122">
+                    <item>
+                     <widget class="QLabel" name="intersect_maskSampleLabel">
+                      <property name="text">
+                       <string>有效范围采样尺寸:</string>
+                      </property>
+                     </widget>
+                    </item>
+                    <item>
+                     <widget class="QSpinBox" name="intersect_maskSampleBox">
+                      <property name="toolTip">
+                       <string>计算有效像素范围时的最大采样边长，越大越精确、耗时越长</string>
+                      </property>
+                      <property name="minimum">
+                       <number>256</number>
+                      </property>
+                      <property name="maximum">
+                       <number>8192</number>
+                      </property>
+                      <property name="singleStep">
+                       <number>256</number>
+                      </property>
+                      <property name="value">
+                       <number>2048</number>
+                      </property>
+                     </widget>
+                    </item>
+                   </layout>
+                  </item>
+                  <item row="0" column="0">
+                   <widget class="QCheckBox" name="intersect_useEngineCheckBox">
+                    <property name="toolTip">
+                     <string>勾选后使用自研求交引擎（快速、批量、带缓存）；不勾选时走原生算子 PSIntersectCmd（行为与老版本完全一致）</string>
                     </property>
                     <property name="text">
-                     <string>运行模式：</string>
+                     <string>使用求交引擎</string>
                     </property>
-                   </widget>
-                  </item>
-                  <item>
-                   <widget class="QComboBox" name="runEnviron_runBox">
-                    <property name="maximumSize">
-                     <size>
-                      <width>16777215</width>
-                      <height>16777215</height>
-                     </size>
-                    </property>
-                    <property name="font">
-                     <font>
-                      <family>Source Han Sans SC Medium</family>
-                      <pointsize>9</pointsize>
-                      <weight>7</weight>
-                      <italic>false</italic>
-                      <bold>false</bold>
-                     </font>
+                    <property name="checked">
+                     <bool>true</bool>
                     </property>
                    </widget>
                   </item>
                  </layout>
-                </item>
-                <item>
-                 <layout class="QVBoxLayout" name="verticalLayout_5" stretch="1,2">
-                  <property name="spacing">
-                   <number>0</number>
-                  </property>
-                  <item>
-                   <widget class="QLabel" name="runEnviron_taskLabel">
-                    <property name="font">
-                     <font>
-                      <family>Source Han Sans SC Medium</family>
-                      <pointsize>9</pointsize>
-                      <weight>7</weight>
-                      <italic>false</italic>
-                      <bold>false</bold>
-                     </font>
-                    </property>
-                    <property name="text">
-                     <string>任务数：</string>
-                    </property>
-                   </widget>
-                  </item>
-                  <item>
-                   <widget class="QComboBox" name="runEnviron_taskBox">
-                    <property name="maximumSize">
-                     <size>
-                      <width>16777215</width>
-                      <height>16777215</height>
-                     </size>
-                    </property>
-                    <property name="font">
-                     <font>
-                      <family>Source Han Sans SC Medium</family>
-                      <pointsize>9</pointsize>
-                      <weight>7</weight>
-                      <italic>false</italic>
-                      <bold>false</bold>
-                     </font>
-                    </property>
-                    <property name="maxCount">
-                     <number>32</number>
-                    </property>
-                   </widget>
-                  </item>
-                 </layout>
-                </item>
-               </layout>
-              </item>
-             </layout>
-            </item>
-           </layout>
-          </widget>
+                </widget>
+               </item>
+              </layout>
+             </item>
+             <item row="0" column="1">
+              <spacer name="horizontalSpacer_96">
+               <property name="orientation">
+                <enum>Qt::Horizontal</enum>
+               </property>
+               <property name="sizeHint" stdset="0">
+                <size>
+                 <width>40</width>
+                 <height>20</height>
+                </size>
+               </property>
+              </spacer>
+             </item>
+             <item row="1" column="0">
+              <spacer name="verticalSpacer_9">
+               <property name="orientation">
+                <enum>Qt::Vertical</enum>
+               </property>
+               <property name="sizeHint" stdset="0">
+                <size>
+                 <width>20</width>
+                 <height>40</height>
+                </size>
+               </property>
+              </spacer>
+             </item>
+            </layout>
+           </item>
+          </layout>
          </widget>
          <widget class="QWidget" name="CloudDetection_Page">
           <layout class="QFormLayout" name="formLayout_22">
@@ -433,7 +635,587 @@ QGroupBox::title {
            </item>
           </layout>
          </widget>
-         <widget class="QWidget" name="imageCloudCheck_Page"/>
+         <widget class="QWidget" name="unattended_Page">
+          <layout class="QGridLayout" name="gridLayout_unattended_root">
+           <item row="0" column="0">
+            <widget class="QScrollArea" name="scrollArea_unattended">
+             <property name="widgetResizable">
+              <bool>true</bool>
+             </property>
+             <widget class="QWidget" name="scrollAreaWidgetContents_unattended">
+              <property name="geometry">
+               <rect>
+                <x>0</x>
+                <y>0</y>
+                <width>828</width>
+                <height>797</height>
+               </rect>
+              </property>
+              <layout class="QGridLayout" name="gridLayout_unattended" columnstretch="0,0">
+               <item row="4" column="0">
+                <spacer name="verticalSpacer_10">
+                 <property name="orientation">
+                  <enum>Qt::Vertical</enum>
+                 </property>
+                 <property name="sizeHint" stdset="0">
+                  <size>
+                   <width>20</width>
+                   <height>40</height>
+                  </size>
+                 </property>
+                </spacer>
+               </item>
+               <item row="0" column="0">
+                <widget class="QGroupBox" name="unattended_projectionGroup">
+                 <property name="font">
+                  <font>
+                   <family>Source Han Sans SC Medium</family>
+                   <pointsize>9</pointsize>
+                   <weight>75</weight>
+                   <italic>false</italic>
+                   <bold>true</bold>
+                  </font>
+                 </property>
+                 <property name="styleSheet">
+                  <string notr="true">QGroupBox { border: 1.5px solid #00a99d; border-radius: 8px; margin-top: 1ex; font-weight: bold; } QGroupBox::title { subcontrol-origin: margin; left: 10px; padding: 0 5px; }</string>
+                 </property>
+                 <property name="title">
+                  <string>纠正成果投影属性</string>
+                 </property>
+                 <layout class="QGridLayout" name="gridLayout_unattended_proj">
+                  <item row="0" column="0">
+                   <widget class="QLabel" name="unattended_autoZoneLabel">
+                    <property name="text">
+                     <string>自动计算投影带</string>
+                    </property>
+                   </widget>
+                  </item>
+                  <item row="0" column="1">
+                   <widget class="QCheckBox" name="unattended_autoZoneCheckBox">
+                    <property name="text">
+                     <string/>
+                    </property>
+                    <property name="checked">
+                     <bool>false</bool>
+                    </property>
+                   </widget>
+                  </item>
+                  <item row="1" column="0">
+                   <widget class="QLabel" name="unattended_projTypeLabel">
+                    <property name="text">
+                     <string>投影类型</string>
+                    </property>
+                   </widget>
+                  </item>
+                  <item row="1" column="1">
+                   <widget class="QComboBox" name="unattended_projTypeBox">
+                    <item>
+                     <property name="text">
+                      <string>CGCS2000</string>
+                     </property>
+                    </item>
+                    <item>
+                     <property name="text">
+                      <string>WGS84</string>
+                     </property>
+                    </item>
+                    <item>
+                     <property name="text">
+                      <string>UTM</string>
+                     </property>
+                    </item>
+                   </widget>
+                  </item>
+                  <item row="2" column="0">
+                   <widget class="QLabel" name="unattended_bandModeLabel">
+                    <property name="text">
+                     <string>分带方式</string>
+                    </property>
+                   </widget>
+                  </item>
+                  <item row="2" column="1">
+                   <widget class="QComboBox" name="unattended_bandModeBox">
+                    <item>
+                     <property name="text">
+                      <string>3度分带</string>
+                     </property>
+                    </item>
+                    <item>
+                     <property name="text">
+                      <string>6度分带</string>
+                     </property>
+                    </item>
+                   </widget>
+                  </item>
+                  <item row="3" column="0">
+                   <widget class="QLabel" name="unattended_withZoneLabel">
+                    <property name="text">
+                     <string>是否带带号</string>
+                    </property>
+                   </widget>
+                  </item>
+                  <item row="3" column="1">
+                   <widget class="QComboBox" name="unattended_withZoneBox">
+                    <item>
+                     <property name="text">
+                      <string>无带号</string>
+                     </property>
+                    </item>
+                    <item>
+                     <property name="text">
+                      <string>有带号</string>
+                     </property>
+                    </item>
+                   </widget>
+                  </item>
+                 </layout>
+                </widget>
+               </item>
+               <item row="1" column="0">
+                <widget class="QGroupBox" name="unattended_jobPolicyGroup">
+                 <property name="font">
+                  <font>
+                   <family>Source Han Sans SC Medium</family>
+                   <pointsize>9</pointsize>
+                   <weight>75</weight>
+                   <italic>false</italic>
+                   <bold>true</bold>
+                  </font>
+                 </property>
+                 <property name="styleSheet">
+                  <string notr="true">QGroupBox { border: 1.5px solid #00a99d; border-radius: 8px; margin-top: 1ex; font-weight: bold; } QGroupBox::title { subcontrol-origin: margin; left: 10px; padding: 0 5px; }</string>
+                 </property>
+                 <property name="title">
+                  <string>任务设置</string>
+                 </property>
+                 <layout class="QGridLayout" name="gridLayout_unattended_policy">
+                  <item row="0" column="0">
+                   <widget class="QCheckBox" name="unattended_deleteIntermediateCheckBox">
+                    <property name="text">
+                     <string>生产结束后删除中间处理数据</string>
+                    </property>
+                   </widget>
+                  </item>
+                 </layout>
+                </widget>
+               </item>
+               <item row="2" column="0">
+                <widget class="QGroupBox" name="unattended_flowGroup">
+                 <property name="font">
+                  <font>
+                   <family>Source Han Sans SC Medium</family>
+                   <pointsize>9</pointsize>
+                   <weight>75</weight>
+                   <italic>false</italic>
+                   <bold>true</bold>
+                  </font>
+                 </property>
+                 <property name="styleSheet">
+                  <string notr="true">QGroupBox { border: 1.5px solid #00a99d; border-radius: 8px; margin-top: 1ex; font-weight: bold; } QGroupBox::title { subcontrol-origin: margin; left: 10px; padding: 0 5px; }</string>
+                 </property>
+                 <property name="title">
+                  <string>流程节点开关（未勾选的节点不参与运算）</string>
+                 </property>
+                 <layout class="QGridLayout" name="gridLayout_unattended_flow">
+                  <item row="0" column="0">
+                   <widget class="QCheckBox" name="unattended_flowPyramidCheckBox">
+                    <property name="text">
+                     <string>金字塔创建</string>
+                    </property>
+                    <property name="checked">
+                     <bool>true</bool>
+                    </property>
+                   </widget>
+                  </item>
+                  <item row="0" column="1">
+                   <widget class="QCheckBox" name="unattended_flowTiePointMatchCheckBox">
+                    <property name="text">
+                     <string>连接点匹配</string>
+                    </property>
+                    <property name="checked">
+                     <bool>true</bool>
+                    </property>
+                   </widget>
+                  </item>
+                  <item row="1" column="0">
+                   <widget class="QCheckBox" name="unattended_flowControlPointMatchCheckBox">
+                    <property name="text">
+                     <string>控制点匹配</string>
+                    </property>
+                    <property name="checked">
+                     <bool>true</bool>
+                    </property>
+                   </widget>
+                  </item>
+                  <item row="1" column="1">
+                   <widget class="QCheckBox" name="unattended_flowFreeNetAdjustCheckBox">
+                    <property name="text">
+                     <string>自由网平差</string>
+                    </property>
+                    <property name="checked">
+                     <bool>true</bool>
+                    </property>
+                   </widget>
+                  </item>
+                  <item row="2" column="0">
+                   <widget class="QCheckBox" name="unattended_flowControlNetAdjustCheckBox">
+                    <property name="text">
+                     <string>控制网平差</string>
+                    </property>
+                    <property name="checked">
+                     <bool>true</bool>
+                    </property>
+                   </widget>
+                  </item>
+                  <item row="2" column="1">
+                   <widget class="QCheckBox" name="unattended_flowOrthoCheckBox">
+                    <property name="text">
+                     <string>正射纠正</string>
+                    </property>
+                    <property name="checked">
+                     <bool>true</bool>
+                    </property>
+                   </widget>
+                  </item>
+                  <item row="3" column="0">
+                   <widget class="QCheckBox" name="unattended_flowFusionCheckBox">
+                    <property name="text">
+                     <string>影像融合</string>
+                    </property>
+                    <property name="checked">
+                     <bool>true</bool>
+                    </property>
+                   </widget>
+                  </item>
+                  <item row="3" column="1">
+                   <widget class="QCheckBox" name="unattended_flowTrueColorCheckBox">
+                    <property name="text">
+                     <string>真彩色转换</string>
+                    </property>
+                    <property name="checked">
+                     <bool>true</bool>
+                    </property>
+                   </widget>
+                  </item>
+                  <item row="4" column="0">
+                   <widget class="QCheckBox" name="unattended_flowDodgingCheckBox">
+                    <property name="text">
+                     <string>匀色处理</string>
+                    </property>
+                    <property name="checked">
+                     <bool>true</bool>
+                    </property>
+                   </widget>
+                  </item>
+                  <item row="4" column="1">
+                   <widget class="QCheckBox" name="unattended_flowMosaicCheckBox">
+                    <property name="text">
+                     <string>影像镶嵌(常规)</string>
+                    </property>
+                    <property name="checked">
+                     <bool>true</bool>
+                    </property>
+                   </widget>
+                  </item>
+                  <item row="5" column="0">
+                   <widget class="QCheckBox" name="unattended_flowSmartMosaicCheckBox">
+                    <property name="text">
+                     <string>影像镶嵌(智能，勾选此项将覆盖常规镶嵌)</string>
+                    </property>
+                   </widget>
+                  </item>
+                 </layout>
+                </widget>
+               </item>
+               <item row="3" column="0">
+                <widget class="QGroupBox" name="unattended_resolutionGroup">
+                 <property name="font">
+                  <font>
+                   <family>Source Han Sans SC Medium</family>
+                   <pointsize>9</pointsize>
+                   <weight>75</weight>
+                   <italic>false</italic>
+                   <bold>true</bold>
+                  </font>
+                 </property>
+                 <property name="styleSheet">
+                  <string notr="true">QGroupBox { border: 1.5px solid #00a99d; border-radius: 8px; margin-top: 1ex; font-weight: bold; } QGroupBox::title { subcontrol-origin: margin; left: 10px; padding: 0 5px; }
+*{font: 57 9pt &quot;Source Han Sans SC Medium&quot;;}
+QWidget {
+    background-color: white;
+}
+QCheckBox {
+    background-color: #f2f2f2;
+}
+ /* 保持原有的 QTableWidget 样式 */
+QTableWidget {
+    background-color: #f2f2f2;
+    border: none;
+   	gridline-color: #d0d0d0;
+}
+ 
+/* 表头样式 - 带省略号效果 */
+QHeaderView {
+    border: none;
+    margin: 0;
+}
+ 
+QHeaderView::section {
+	background-color: #f2f2f2;
+    color: #333;
+    margin: 0;
+    text-align: center;
+    qproperty-alignment: AlignCenter;
+    
+    /* 省略号关键设置 */
+    text-overflow: ellipsis;
+    max-width: 50px;
+    min-width: 5px;
+
+    /* 添加阴影效果以增加立体感 */
+    border-radius: 2px;
+    box-shadow: 1px 1px 2px rgba(0, 0, 0, 0.1);
+}
+
+/* 强制表头在 selected/focus/active 状态下也不改变外观 */
+QHeaderView::section:selected,
+QHeaderView::section:focus,
+QHeaderView::section:active {
+    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #585858, stop:1 #585858);
+    color: #333;
+    border: 1px solid #585858; /* 添加边框 */
+    outline: none;
+ 	box-shadow: 1px 1px 2px rgba(0, 0, 0, 0.1);
+} 
+ 
+QHeaderView::section:hover {
+    background-color: #c0f0ef;
+    qproperty-toolTip: attr(text);
+}
+ 
+QHeaderView::section:pressed {
+    background-color: #00a99d;
+    color: white;
+}
+
+QHeaderView::section:!selected {
+    background-color: #f2f2f2;
+    color: #333;
+} 
+
+/* 单元格设置 */
+QTableWidget::item {
+    border: 1px solid #d0d0d0;
+    margin: 0;
+    padding: 2px;
+}
+ 
+/* 选中单元格效果 */
+QTableWidget::item:selected {
+    background-color: #00a99d;
+    color: white;
+}
+ 
+/* 交替行颜色 */
+QTableWidget::item:alternate {
+    background-color: #fafafa;
+}
+
+ 
+/* 选中效果 */
+QTableWidget::item:selected {
+    background-color: #00a99d;    /* 选中单元格背景色 */
+    color: white;                 /* 选中单元格文字颜色 */
+}
+
+
+/* 通用按钮样式 - 圆角 */
+QPushButton {
+    background-color: #f0f0f0;     /* 默认背景色 */
+    color: #333;                   /* 文字颜色 */
+    border: 1px solid #ccc;        /* 边框 */
+    border-radius: 6px;            /* 圆角半径 */
+    padding: 6px 12px;             /* 内边距 */
+    min-width: 80px;               /* 最小宽度 */
+}
+ 
+/* 悬停效果 - 浅色过渡 */
+QPushButton:hover {
+    background-color: #c0f0ef;     /* 悬停背景色 */
+    border-color: #00a99d;         /* 边框变色 */
+    border-radius: 6px;            /* 保持圆角 */
+}
+ 
+/* 按下/选中效果 - 主色 */
+QPushButton:pressed,
+QPushButton:checked {
+    background-color: #00a99d;     /* 主背景色 */
+    color: white;                  /* 文字变白 */
+    border-color: #008080;         /* 深色边框 */
+    border-radius: 6px;            /* 保持圆角 */
+}
+ 
+/* 禁用状态 - 灰色 */
+QPushButton:disabled {
+    background-color: #f0f0f0;
+    color: #999;
+    border: 1px solid #ddd;
+    border-radius: 6px;
+}
+ 
+/* 渐变增强效果（可选） */
+QPushButton:pressed {
+    background: qradialgradient(
+        cx: 0.5, cy: 0.5,
+        fx: 0.5, fy: 0.5,
+        radius: 1,
+        stop: 0 #00a99d,
+        stop: 1 #008080 
+    );
+}
+/* 强化版QCheckBox样式 */
+QCheckBox {
+    spacing: 5px;
+    font-family: &quot;Source Han Sans SC Medium&quot;, &quot;思源黑体 Medium&quot;, sans-serif;
+    color: #333; /* 非淡色文字 */
+}
+ 
+QCheckBox::indicator {
+    width: 16px;
+    height: 16px;
+    border-radius: 8px; /* 轻微圆角 */
+    border: 1px solid #999; /* 深灰色边框 */
+    background: white;
+}
+
+QCheckBox::indicator:checked {
+    image: url(:/resource/menu/圆形勾选.png);
+}
+ 
+QCheckBox::indicator:unchecked:hover {
+    border: 1px solid #00a99d; /* 悬停效果 */
+}
+ 
+/* 禁用状态样式 */
+QCheckBox::indicator:disabled {
+    border: 1px solid #ccc;
+    background: #f0f0f0;
+}
+
+/* QGroupBox 圆角边框样式 */
+QGroupBox { 
+	background-color: #f2f2f2;
+    border-radius: 8px;           /* 8像素圆角 */
+    margin-top: 1ex;              /* 留出标题空间 */
+    padding: 10px;                /* 内边距 */
+    font-weight: bold;            /* 标题加粗 */
+}
+ 
+/* QGroupBox 标题样式 */
+QGroupBox::title {
+    subcontrol-origin: margin;
+    left: 10px;                   /* 标题左边距 */
+    padding: 0 5px;               /* 标题内边距 */
+}</string>
+                 </property>
+                 <property name="title">
+                  <string>星源分辨率配置</string>
+                 </property>
+                 <layout class="QGridLayout" name="gridLayout_unattended_resolution">
+                  <item row="0" column="0" colspan="2">
+                   <widget class="QTableWidget" name="unattended_resolutionTable">
+                    <property name="minimumSize">
+                     <size>
+                      <width>0</width>
+                      <height>220</height>
+                     </size>
+                    </property>
+                    <property name="selectionMode">
+                     <enum>QAbstractItemView::ExtendedSelection</enum>
+                    </property>
+                    <property name="selectionBehavior">
+                     <enum>QAbstractItemView::SelectRows</enum>
+                    </property>
+                    <column>
+                     <property name="text">
+                      <string>星源</string>
+                     </property>
+                    </column>
+                    <column>
+                     <property name="text">
+                      <string>多光谱分辨率</string>
+                     </property>
+                    </column>
+                    <column>
+                     <property name="text">
+                      <string>全色分辨率</string>
+                     </property>
+                    </column>
+                   </widget>
+                  </item>
+                  <item row="1" column="0">
+                   <widget class="QLabel" name="unattended_resolutionTipLabel">
+                    <property name="enabled">
+                     <bool>false</bool>
+                    </property>
+                    <property name="text">
+                     <string>双击单元格可直接修改；分辨率需为正数，留空或非法的行保存时忽略</string>
+                    </property>
+                   </widget>
+                  </item>
+                  <item row="1" column="1">
+                   <layout class="QHBoxLayout" name="horizontalLayout_unattended_resolutionButtons">
+                    <item>
+                     <widget class="QPushButton" name="unattended_addResolutionButton">
+                      <property name="text">
+                       <string>添加星源</string>
+                      </property>
+                     </widget>
+                    </item>
+                    <item>
+                     <widget class="QPushButton" name="unattended_removeResolutionButton">
+                      <property name="text">
+                       <string>删除选中</string>
+                      </property>
+                     </widget>
+                    </item>
+                    <item>
+                     <spacer name="horizontalSpacer_unattended_resolution">
+                      <property name="orientation">
+                       <enum>Qt::Horizontal</enum>
+                      </property>
+                      <property name="sizeHint" stdset="0">
+                       <size>
+                        <width>40</width>
+                        <height>20</height>
+                       </size>
+                      </property>
+                     </spacer>
+                    </item>
+                   </layout>
+                  </item>
+                 </layout>
+                </widget>
+               </item>
+               <item row="2" column="1">
+                <spacer name="horizontalSpacer_97">
+                 <property name="orientation">
+                  <enum>Qt::Horizontal</enum>
+                 </property>
+                 <property name="sizeHint" stdset="0">
+                  <size>
+                   <width>40</width>
+                   <height>20</height>
+                  </size>
+                 </property>
+                </spacer>
+               </item>
+              </layout>
+             </widget>
+            </widget>
+           </item>
+          </layout>
+         </widget>
          <widget class="QWidget" name="imageMatch_Page">
           <layout class="QGridLayout" name="gridLayout_26">
            <item row="0" column="0">
@@ -446,8 +1228,8 @@ QGroupBox::title {
                <rect>
                 <x>0</x>
                 <y>0</y>
-                <width>828</width>
-                <height>797</height>
+                <width>567</width>
+                <height>750</height>
                </rect>
               </property>
               <property name="styleSheet">
@@ -1853,8 +2635,8 @@ QToolButton:pressed {
                <rect>
                 <x>0</x>
                 <y>0</y>
-                <width>828</width>
-                <height>797</height>
+                <width>416</width>
+                <height>566</height>
                </rect>
               </property>
               <layout class="QFormLayout" name="formLayout_5">
@@ -2491,8 +3273,8 @@ QGroupBox::title {
                <rect>
                 <x>0</x>
                 <y>0</y>
-                <width>828</width>
-                <height>797</height>
+                <width>281</width>
+                <height>628</height>
                </rect>
               </property>
               <property name="styleSheet">
@@ -3051,8 +3833,8 @@ QGroupBox::title {
                <rect>
                 <x>0</x>
                 <y>0</y>
-                <width>828</width>
-                <height>797</height>
+                <width>576</width>
+                <height>294</height>
                </rect>
               </property>
               <layout class="QFormLayout" name="formLayout_14">
@@ -3398,8 +4180,8 @@ QGroupBox::title {
                <rect>
                 <x>0</x>
                 <y>0</y>
-                <width>828</width>
-                <height>797</height>
+                <width>462</width>
+                <height>751</height>
                </rect>
               </property>
               <property name="styleSheet">
@@ -4812,8 +5594,8 @@ QToolBox::title {
                <rect>
                 <x>0</x>
                 <y>0</y>
-                <width>663</width>
-                <height>691</height>
+                <width>390</width>
+                <height>523</height>
                </rect>
               </property>
               <attribute name="label">
@@ -10130,8 +10912,8 @@ QPushButton:pressed {
    <slot>accept()</slot>
    <hints>
     <hint type="sourcelabel">
-     <x>351</x>
-     <y>38</y>
+     <x>935</x>
+     <y>867</y>
     </hint>
     <hint type="destinationlabel">
      <x>233</x>

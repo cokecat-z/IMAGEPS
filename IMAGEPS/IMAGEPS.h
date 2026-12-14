@@ -9,6 +9,7 @@
 #include <QSettings>
 #include <QTextCodec>
 #include <QMultiMap>
+#include <QPair>
 #include <iostream>
 #include <QPainter>
 #include <QPixmap>
@@ -51,6 +52,7 @@ class GDALDataset;
 #include "logger.h"
 #include "QgsMapCanvasWidget.h"
 #include "TabbedDockWidget.h"
+#include "UnattendedMonitor.h"
 
 
 enum ImageCorner {
@@ -185,9 +187,16 @@ public:
 	void updateVisiblePointsFromTables();
 	bool checkPyramidExists(const QFileInfo& fileInfo);
 
+	// 无人值守：执行一条来自 unattended_completed.json 的生产任务
+	bool runUnattendedJob(const UnattendedJob& job);
+	bool isUnattendedMode() const { return m_unattendedMode; }
+	// 无人值守窗口跳过已弃用的"地球背景欢迎页"（必须在构造 IMAGEPS 之前设置）
+	static void setSkipWorldPage(bool skip);
+
 signals:
 	void aboutToClose();
 	void buildPSIntersectObjCmdFileFinished();
+	void unattendedJobFinished(bool success, const QString& message);	// 无人值守任务结束（成功/失败）
 
 public slots:
 	bool newProActionSlot();//新建工程
@@ -231,6 +240,7 @@ public slots:
 	void onControlPointSelected(const QItemSelection &selected, const QItemSelection &deselected);
 
 	void referDataList_TabWContextSlot(const QPoint &pos);//参考数据列表右键
+	void runReferenceImageIntersect();//参考影像求交
 	void sateImageDataList_TabWContextSlot(const QPoint &pos);//卫星影像数据列表右键
 	void PyramidDataList_TabWContextSlot(const QPoint & pos);//金字塔数据列表右键
 	void ImageInterList_TabWContextSlot(const QPoint & pos);//真彩色转换列表右键
@@ -404,6 +414,19 @@ private:
 
 	QStringList syncFileOrderWithTable(QStringList & filePaths, QTableWidget * table);
 
+	// 无人值守相关私有实现
+	bool createProjectInternal(const QString& projectFilePath, QString* errMsg);	// 无弹框建工程，供菜单与无人值守共用
+	QString makeUnattendedProjectName(const UnattendedJob& job);					// 按命名规范生成工程名
+	bool addSatelliteImagesToList(const QStringList& imagePaths, QString* errMsg);	// 加载卫星影像（无弹框）
+	bool addReferenceImagesToList(const QStringList& paths, const QString& type, QString* errMsg);	// 加载DOM/DEM参考数据
+	bool waitForImageInfoReady(const QStringList& imagePaths, int timeoutMs);	// 等待影像范围算子生成 Temp/ImageInfo/*.xml/.moni
+	// 读取 UnattendedResolution.csv：卫星类型(大写) -> <多光谱分辨率, 全色分辨率>
+	QMap<QString, QPair<double, double>> loadUnattendedResolutionMap(const QString& filePath);
+	// 写入 ortho_settings.ini：每景成果分辨率（始终写）+ 命中的自动投影信息
+	bool writeUnattendedOrthoSettings(const QStringList& imagePaths,
+		const QMap<QString, QString>& imageWktMap, int projTypeIdx, int bandModeIdx, bool withZone);
+	void finishUnattendedJob(bool success, const QString& message);				// 上报任务结束并复位状态
+
 	// 从XML文件读取加密点 
 	bool readEncryptedPointsFromXml(const QString& filePath);
 	bool writeEncryptedPointsToXml(const QString& filePath);
@@ -500,6 +523,10 @@ private:
 	QHash<QRgb, QStringList> m_pendingFiles;
 
 	bool m_isProcessingImageOpen = false;
+	bool m_imageIntersectRunning = false;
+	bool m_unattendedMode = false;				// 无人值守模式标记（用于屏蔽人工确认弹窗）
+	bool m_unattendedJobFinishedEmitted = false;	// 防止同一任务重复上报结束
+	static bool s_skipWorldPage;					// 构造时跳过地球背景欢迎页（无人值守用）
 
 	QVector<SatelliteConfig> SATELLITE_CONFIGS;
 

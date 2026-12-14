@@ -26,6 +26,7 @@
 #include "PublicFunctions.h"
 #include "DataModelConfig.h"
 #include "SetOrthoInfo.h"
+#include "ImageIntersectEngine.h"
 
 class IMAGEPS;
 
@@ -46,11 +47,22 @@ public:
 
 	~SystemConfig();
 
+	// 配置保存/加载（全局公共，允许 IMAGEPS 无人值守流程在启动前强制刷新 UI 上的 Unattended 设置）
+	void saveSettings();
+	void loadSettings();
+
 	void setImagePSInstance(IMAGEPS* instance);
 
 	void loadConfig(QString funfunModule = QString::fromLocal8Bit("系统配置功能列表"));
 	void initWidget();
 	void setProjectdir();
+	QString getProjectdir() const { return projectdir; }
+
+	// 影像求交配置：系统配置页与右键菜单共用同一份配置，保持双向同步
+	ImageIntersectConfig imageIntersectConfig() const;
+	void setImageIntersectConfig(const ImageIntersectConfig& config);
+	void loadImageIntersectConfigFromProject();
+	void saveImageIntersectConfigToProject();
 
 	void settingShowWidget(QString title); 
 	void FreeNetworkAdjust(QStringList DEMReferencefilename);
@@ -64,6 +76,28 @@ public:
 	void IntersectCmd(QStringList Referencefilename, QStringList SatelliteImagefilename, QString str, QString OutputPath, bool enableLogging = false); //PSIntersectCmd任务单及算子调用
 	void colIntersectCmd(QStringList DOMReferencefilename, QStringList DEMReferencefilename, QStringList SatelliteImagefilename, QString OutputPath, bool enableLogging);
 	bool readAndValidatePathsFile(const QString & filePath, QStringList & paths);
+	bool prepareIntersectionResults(const QStringList& originals,
+		const QStringList& references,
+		const QString& referenceType,
+		const QString& outputDir,
+		bool indexedNaming,
+		QMap<QString, QStringList>& resultMap,
+		const QString& moduleName);
+	// 合并求交：一次计算全部参考影像，避免 DOM/DEM 两次遍历缓存
+	bool prepareIntersectionResults(const QStringList& originals,
+		const QStringList& domReferences,
+		const QStringList& demReferences,
+		const QString& outputDir,
+		bool indexedNaming,
+		const QString& moduleName);
+	// 单类型/双类型统一实现；singleTypeResultMap 仅在单类型时使用
+	bool prepareIntersectionResultsInternal(const QStringList& originals,
+		const QStringList& domReferences,
+		const QStringList& demReferences,
+		const QString& outputDir,
+		bool indexedNaming,
+		QMap<QString, QStringList>* singleTypeResultMap,
+		const QString& moduleName);
 	QVector<ImageDatacol> colparallelProcessSatelliteImages(const QStringList & satelliteImagePaths, const QString & precisionCheckDir);
 	void controlPointsMatch(QStringList DEMReferencefilename, QStringList DOMReferencefilename, QStringList SatelliteImagefilename, QMap<QString, bool>& controlPointsPath);//控制点匹配
 	void modelMatchByInter(QStringList DEMReferencefilename, QStringList DOMReferencefilename, QStringList SatelliteImagefilename, QMap<QString, bool>& cmodelMatchByIntePath);//模型配准
@@ -123,7 +157,14 @@ public:
 	bool eventFilter(QObject *obj, QEvent *event) override;
 	QString getGlobalShpFileValue() const;
 	bool getGlobalDEM() const;
+	QString getGlobalDemFilePath() const;  // 获取全球DEM文件路径(用于求交无交集时的兜底)
 	bool getprogressBarInitialized();
+
+	// 统一日志错误扫描与弹窗报告工具(供所有 QProcess::finished 回调调用)
+	QStringList collectLogErrors(const QString& logFilePath) const;
+	void reportLogErrorsIfAny(const QString& logFilePath,
+		const QString& moduleTitle, const QString& taskDesc, const QString& operatorDisplayName);
+	static QString operatorDisplayNameFromPath(const QString& operatorPath);
 	QStringList getThumbnailGenerationFilePath(QString flag) const;
 
 	void onExportTrueColorSettings();
@@ -139,6 +180,8 @@ public:
 	void writeGlobalShpFileValue(QString filePath) const;
 
 	QStringList filterSatelliteImagesByColumn(const QStringList& fileList, int col) const;
+	// 同名影像冲突保护：去扩展名后同名会导致成果互相覆盖，返回去重后的列表（跳过重复项）
+	QStringList checkDuplicateImageNames(const QStringList& images, const QString& moduleTitle);
 	void terminateAllProcesses();  // 终止所有进程 
 
 	void executeMainMatching(const QStringList& SatelliteImagefilename,
@@ -149,6 +192,19 @@ public:
 	// 流程执行控制 
 	void executeCustomProcess(const QStringList& selectedProcesses, const QStringList& inputFiles);
 	void executeNextProcess();
+
+	// 无人值守支持
+	void setUnattendedMode(bool on) { m_unattendedMode = on; }
+	bool isUnattendedMode() const { return m_unattendedMode; }
+	void setUnattendedPolicy(bool deleteIntermediateData, bool reOrthoExisting) {
+		m_unattendedDeleteIntermediate = deleteIntermediateData;
+		m_unattendedReOrthoExisting = reOrthoExisting;
+	}
+	// 按预设生产配置应用流程节点开关（true=参与运算）
+	// 首次调用时会自动备份当前的节点使能状态，供流程结束后还原
+	void applyProductionFlowSwitches(const QMap<QString, bool>& switches);
+	// 还原 applyProductionFlowSwitches 临时修改的节点使能状态（无人值守流程结束后调用）
+	void restoreProductionFlowSwitches();
 
 	QTextEdit * logEdit;
 
@@ -318,9 +374,11 @@ private:
 		if (!mutex.tryLock()) {
 			//qDebug() << functionName << "is already running, aborting";
 			logEdit->append(QString::fromLocal8Bit("已有任务在执行,请稍后再试!!!"));
-			QMessageBox::warning(this,
-				QString::fromLocal8Bit("警告"),
-				QString::fromLocal8Bit("已有任务正在运行中，请等待任务结束"));
+			if (!m_unattendedMode) {
+				QMessageBox::warning(this,
+					QString::fromLocal8Bit("警告"),
+					QString::fromLocal8Bit("已有任务正在运行中，请等待任务结束"));
+			}
 			return false;
 		}
 		return true;
@@ -328,9 +386,11 @@ private:
 	std::shared_ptr<QMutexLocker> tryLockFunction_test(QMutex& mutex, const QString& functionName) {
 		if (!mutex.tryLock()) {
 			logEdit->append(QString::fromLocal8Bit("已有任务在执行,请稍后再试!!!"));
-			QMessageBox::warning(this,
-				QString::fromLocal8Bit("警告"),
-				QString::fromLocal8Bit("已有任务正在运行中，请等待任务结束"));
+			if (!m_unattendedMode) {
+				QMessageBox::warning(this,
+					QString::fromLocal8Bit("警告"),
+					QString::fromLocal8Bit("已有任务正在运行中，请等待任务结束"));
+			}
 			return nullptr;
 		}
 		return std::make_shared<QMutexLocker>(&mutex);
@@ -369,10 +429,21 @@ private:
 	QList<QMetaObject::Connection> m_systemProcessesConn;
 	QVector<QMetaObject::Connection> connections;
 
-	// 保存配置到文件 
-	void saveSettings();
-	// 从文件加载配置 
-	void loadSettings();
+	// 无人值守模式：true 时屏蔽人工确认弹窗，按配置策略自动决策
+	bool m_unattendedMode = false;
+	bool m_unattendedDeleteIntermediate = false;	// 生产结束后是否删除中间数据
+	bool m_unattendedReOrthoExisting = true;		// 已有纠正成果时是否重新纠正
+
+	// 无人值守流程开始前的流程节点状态备份（用于流程结束后还原）
+	QMap<QString, bool> m_flowSwitchBackup;			// 节点名 -> 原始使能状态
+	bool m_flagMosaicBackup = false;				// 原始镶嵌模式标记
+	bool m_flowSwitchBackupValid = false;			// 备份是否有效
+
+	// 无人值守：星源分辨率配置表（bin/config/SrcDataParseGeoXMLConfig/UnattendedResolution.csv）
+	QString unattendedResolutionCsvPath() const;
+	void initUnattendedResolutionTable();
+	void loadUnattendedResolutionTable();
+	bool saveUnattendedResolutionTable();
 
 	QMovie *movie_left = nullptr;
 	QMovie *movie_right = nullptr;

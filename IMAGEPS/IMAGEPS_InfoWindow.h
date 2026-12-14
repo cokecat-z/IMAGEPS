@@ -20,6 +20,7 @@
 #include "imagesuperresolution.h"
 #include "WebBrowserDialog.h"
 #include "FileDecompression.h"
+#include "UnattendedMonitor.h"
 
 class IMAGEPS_InfoWindow : public QMainWindow
 {
@@ -50,10 +51,16 @@ private:
 
 	void newProActionSlot();//新建工程
 	void openProActionSlot();//打开工程
+	void onUnattendedJobReady(const UnattendedJob& job);//无人值守任务就绪
 
 	void addRecentProjectItem();
 
 	void startToolProcess(const QString& toolName);
+
+	// 解析外部工具的完整路径（算子默认在 Software/ 子目录，无人值守.exe 等随安装包放根目录）
+	QString resolveToolPath(const QString& toolName) const;
+	// 启动外部工具进程
+	void launchTool(const QString& toolName);
 
 	template<typename T>
 	void connectUIToTool(const QString& toolName, T* uiElement);
@@ -78,6 +85,7 @@ private:
 	InvalidValueHandling* InvalidValueHandl = nullptr;
     ImageSuperResolution* imagesuper = nullptr;
 	FileDecompression* FileDec = nullptr;
+	UnattendedMonitor* m_unattendedMonitor = nullptr;	// 无人值守任务监视器
 };
 
 #endif

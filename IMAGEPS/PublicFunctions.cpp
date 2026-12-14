@@ -1,5 +1,7 @@
 ﻿#include "PublicFunctions.h"
 #include "IMAGEPS.h"
+#include <QDir>
+#include <QFileInfo>
 
 // 将OpenCV的Mat转换为QImage
 QImage PublicFunctions::cvMatToQImage(const cv::Mat &mat)
@@ -799,6 +801,30 @@ bool PublicFunctions::validateDogLicense()
 	}
 
 	return true;
+}
+
+// 统一成果/任务单命名：<dir>/<影像名><suffix><ext>
+QString PublicFunctions::buildImageOutputPath(const QString& dir, const QString& imagePath,
+	const QString& suffix, const QString& ext)
+{
+	QString name = QFileInfo(imagePath).completeBaseName() + suffix;
+	if (!ext.isEmpty()) {
+		name += ext.startsWith('.') ? ext : (QStringLiteral(".") + ext);
+	}
+	return QDir(dir).filePath(name);
+}
+
+// 兼容查找：新命名优先，不存在时回退旧文件名（历史工程兼容）
+QString PublicFunctions::resolveImageOutputPath(const QString& dir, const QString& imagePath,
+	const QString& suffix, const QString& ext,
+	const QString& legacyFileName)
+{
+	const QString preferred = buildImageOutputPath(dir, imagePath, suffix, ext);
+	if (QFileInfo::exists(preferred) || legacyFileName.isEmpty()) {
+		return preferred;
+	}
+	const QString legacy = QDir(dir).filePath(legacyFileName);
+	return QFileInfo::exists(legacy) ? legacy : preferred;
 }
 
 // 验证软件授权（调用外部授权检查程序）

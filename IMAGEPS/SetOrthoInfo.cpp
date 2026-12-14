@@ -57,7 +57,6 @@ void SetOrthoInfo::connects()
 		ui.comboBox_3->setEnabled(isChecked);
 	});
 
-	// 在构造函数或初始化函数中添加 
 	connect(ui.comboBox_3, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [=]() {
 
 		QString currentText = ui.comboBox_3->currentText();
@@ -379,18 +378,17 @@ QStringList SetOrthoInfo::getCurrentFileList() const
 	return m_currentFileList;
 }
 
-PredefineData SetOrthoInfo::findCoordinateSystem(const QString& coordType, const QString& imagePath)
+// === 新公开接口：不依赖 SetOrthoInfo UI 上 comboBox 的当前值 ===
+// 供无人值守/自动化流程调用，degreeType/hasZoneNumber 由外部显式传入
+PredefineData SetOrthoInfo::findCoordinateSystem(const QString& coordType, const QString& imagePath,
+	const QString& degreeType, bool hasZoneNumber)
 {
-	// 检查一级键是否存在 
+	// 检查一级键是否存在
 	if (!tranData.contains(coordType)) {
 		return PredefineData();
 	}
 
-	// 从UI控件获取参数 
-	QString degreeType = ui.comboBox->currentIndex() == 0 ? "3" : "6";
-	bool hasZoneNumber = ui.comboBox_2->currentIndex() == 1;
-
-	// 获取图像元数据 
+	// 获取图像元数据（Corners 由 IMAGEPS 加载影像时预填充，RPC-only 影像也能取到）
 	ImageGeoMetadata* metadata = m_imagePS->getImageMetadata(imagePath);
 	if (!metadata) {
 		return PredefineData();
@@ -399,12 +397,12 @@ PredefineData SetOrthoInfo::findCoordinateSystem(const QString& coordType, const
 	// 计算中心经度
 	double centerLon = (metadata->Corners[0] + metadata->Corners[2]) / 2;
 
-	// 在指定坐标系类型下查找匹配项 
+	// 在指定坐标系类型下查找匹配项
 	const QMap<QString, PredefineData>& typeData = tranData.value(coordType);
 
 	foreach(const QString& coordName, typeData.keys()) {
 		const PredefineData& data = typeData.value(coordName);
-		// 提取括号内的内容 
+		// 提取括号内的内容
 		int start = coordName.indexOf("(");
 		int end = coordName.indexOf(")");
 		if (start == -1 || end == -1 || start >= end) continue;
@@ -413,17 +411,17 @@ PredefineData SetOrthoInfo::findCoordinateSystem(const QString& coordType, const
 		QStringList parts = params.split(" ");
 		if (parts.size() < 4) continue;
 
-		// 检查度带类型 
+		// 检查度带类型
 		if (parts[0] != degreeType) continue;
 
-		// 检查带号信息 
+		// 检查带号信息
 		QString zoneInfo = parts[3];
 		if ((hasZoneNumber && zoneInfo.toUtf8() != u8"有带号") ||
 			(!hasZoneNumber && zoneInfo.toUtf8() != u8"无带号")) {
 			continue;
 		}
 
-		// 检查中央经线 
+		// 检查中央经线
 		QString centralMeridianStr = parts[2].toUtf8();
 		if (!centralMeridianStr.startsWith(u8"中央经线=")) continue;
 
@@ -431,17 +429,26 @@ PredefineData SetOrthoInfo::findCoordinateSystem(const QString& coordType, const
 		double centralMeridian = centralMeridianStr.mid(5).toDouble(&ok);
 		if (!ok) continue;
 
-		// 根据度带类型设置不同的经度范围 
+		// 根据度带类型设置不同的经度范围
 		double range = (degreeType == "3") ? 1.5 : 3.0; // 3度带±1.5°，6度带±3°
-		// 检查中心经度是否在范围内 
+		// 检查中心经度是否在范围内
 		if (qAbs(centerLon - centralMeridian) <= range) {
-			return data; // 找到匹配项 
+			return data; // 找到匹配项
 		}
 	}
 
-	return PredefineData(); // 未找到匹配项 
+	return PredefineData(); // 未找到匹配项
 }
 
+// === 老私有接口：从 SetOrthoInfo UI 上 comboBox 取值后调公开版（保留给槽函数用） ===
+PredefineData SetOrthoInfo::findCoordinateSystem(const QString& coordType, const QString& imagePath)
+{
+	QString degreeType = ui.comboBox->currentIndex() == 0 ? "3" : "6";
+	bool hasZoneNumber = ui.comboBox_2->currentIndex() == 1;
+	return findCoordinateSystem(coordType, imagePath, degreeType, hasZoneNumber);
+}
+
+// === UTM 匹配（本身不依赖 UI，直接公开供无人值守使用） ===
 PredefineData SetOrthoInfo::findUTMCoordinateSystem(const QString& coordType, const QString& imagePath)
 {
 	// 检查一级键是否存在
@@ -459,18 +466,18 @@ PredefineData SetOrthoInfo::findUTMCoordinateSystem(const QString& coordType, co
 	double centerLon = (metadata->Corners[0] + metadata->Corners[2]) / 2;
 	bool isNorthHemisphere = metadata->Corners[1] >= 0 && metadata->Corners[3] >= 0;
 
-	// 在指定坐标系类型下查找匹配项 
+	// 在指定坐标系类型下查找匹配项
 	const QMap<QString, PredefineData>& typeData = tranData.value(coordType);
 
 	for (auto it = typeData.constBegin(); it != typeData.constEnd(); ++it) {
 		const QString& coordName = it.key();
 		const PredefineData& data = it.value();
 
-		// 分割字符串，查找 "Zone" 后的下一个词 
+		// 分割字符串，查找 "Zone" 后的下一个词
 		QStringList parts = coordName.split(" ", Qt::SkipEmptyParts);
 		int zoneIndex = parts.indexOf("Zone");
 		if (zoneIndex == -1 || zoneIndex + 1 >= parts.size()) {
-			continue; // 没有找到 "Zone" 或后面没有词 
+			continue; // 没有找到 "Zone" 或后面没有词
 		}
 
 		// 提取 "Zone" 后的下一个词（比如 "14N"）
@@ -482,7 +489,7 @@ PredefineData SetOrthoInfo::findUTMCoordinateSystem(const QString& coordType, co
 		// 提取 N/S 标识（最后一个字符）
 		QChar hemisphereChar = zoneInfo.back();
 		if (hemisphereChar != 'N' && hemisphereChar != 'S') {
-			continue; // 不是有效的 N/S 标识 
+			continue; // 不是有效的 N/S 标识
 		}
 
 		// 检查南北半球是否匹配

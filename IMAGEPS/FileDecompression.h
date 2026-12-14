@@ -21,6 +21,8 @@ public:
 
 	QString appDirPath;
 
+signals:
+
 private:
 	Ui::FileDecompressionClass ui;
 

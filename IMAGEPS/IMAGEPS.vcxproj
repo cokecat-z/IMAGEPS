@@ -137,6 +137,7 @@
     <ClCompile Include="HeightAnomalyProcessing.cpp" />
     <ClCompile Include="ImageCloudSnowProcessing.cpp" />
     <ClCompile Include="ImageInfoShow.cpp" />
+    <ClCompile Include="ImageIntersectEngine.cpp" />
     <ClCompile Include="IMAGEPS_InfoWindow.cpp" />
     <ClCompile Include="InvalidValueHandling.cpp" />
     <ClCompile Include="Logger.cpp" />
@@ -150,6 +151,7 @@
     <ClCompile Include="SimpleToolS.cpp" />
     <ClCompile Include="SystemConfig.cpp" />
     <ClCompile Include="TabbedDockWidget.cpp" />
+    <ClCompile Include="UnattendedMonitor.cpp" />
     <ClCompile Include="WebBrowserDialog.cpp" />
     <QtUic Include="DataModelConfig.ui" />
     <QtUic Include="FileDecompression.ui" />
@@ -196,11 +198,13 @@
     <QtMoc Include="SatelliteViewer.h" />
     <QtMoc Include="SimpleToolS.h" />
     <QtMoc Include="TabbedDockWidget.h" />
+    <QtMoc Include="UnattendedMonitor.h" />
     <QtMoc Include="MeasurementareaShow.h" />
     <QtMoc Include="DataModelConfig.h" />
     <QtMoc Include="GLDisplayWidget.h" />
     <QtMoc Include="QgsMapCanvasWidget.h" />
     <QtMoc Include="ImageInfoShow.h" />
+    <ClInclude Include="ImageIntersectEngine.h" />
     <ClInclude Include="PublicFunctions.h" />
   </ItemGroup>
   <ItemGroup>

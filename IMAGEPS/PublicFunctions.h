@@ -63,6 +63,15 @@ public:
 	static QStringList parseCsvLine(const QString &line);
 	static QString escapeCsvField(const QString &field);
 	static QString unescapeCsvField(const QString &field);
+
+	// 统一成果/任务单命名：<dir>/<影像名><suffix><ext>，ext 可带点可不带点
+	static QString buildImageOutputPath(const QString& dir, const QString& imagePath,
+		const QString& suffix, const QString& ext);
+
+	// 兼容查找：新命名优先，不存在时回退旧文件名（历史工程兼容）
+	static QString resolveImageOutputPath(const QString& dir, const QString& imagePath,
+		const QString& suffix, const QString& ext,
+		const QString& legacyFileName = QString());
 };
 
 #endif

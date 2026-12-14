@@ -42,6 +42,20 @@ public:
 	//获取文件配置信息 
 	QMap<QString, QString> getFileConfigInfo(const QString& fileName);
 
+	// 预定义投影坐标系表（由 loadConfig() 从 国家投影信息.txt 加载）
+	// 一级键=坐标系类型（"China2000"、"WGS84"、"UTM"），二级键=描述名（带度带/带号/中央经线），值=PredefineData(PROJCS/Datum/...字段)
+	QMap<QString, QMap<QString, PredefineData>> tranData;
+
+	// 自动匹配投影坐标系（无人值守/自动化可用，不依赖 SetOrthoInfo UI 上 comboBox 的当前值）
+	// coordType: "China2000" | "WGS84"
+	// degreeType: "3" | "6"
+	// hasZoneNumber: true=有带号(带号在中央经线前4位), false=无带号
+	PredefineData findCoordinateSystem(const QString& coordType, const QString& imagePath,
+		const QString& degreeType, bool hasZoneNumber);
+
+	// UTM 类型匹配（用影像中心经纬度算 zone 和 N/S 半球，tranData 里查）
+	PredefineData findUTMCoordinateSystem(const QString& coordType, const QString& imagePath);
+
 private slots:
 	void on_toolButton_clicked();
 
@@ -50,7 +64,6 @@ private:
 	ProjectSetting  projectSetting;
 	QStringList m_filePath;  // 存储文件路径
 	QStringList m_currentFileList;
-	QMap<QString, QMap<QString, PredefineData>> tranData;//QMap<坐标系类型，QMap<坐标系名称 详细信息>>
 
 	void initWidget();
 	void connects();
@@ -64,10 +77,8 @@ private:
 	// 应用设置到UI 
 	void applySettingsToUI(const QMap<QString, QVariant>& settings);
 
-	// 查找对应的投影坐标系
+	// 老签名：从 SetOrthoInfo UI 取值后转调上面的新重载（保留给 UI 槽函数用）
 	PredefineData findCoordinateSystem(const QString& coordType, const QString& imagePath);
-	PredefineData findUTMCoordinateSystem(const QString& coordType, const QString& imagePath);
 
 };
-
 #endif

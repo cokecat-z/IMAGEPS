@@ -1,4 +1,5 @@
 ﻿#include "IMAGEPS_InfoWindow.h"
+#include <QFileInfo>
 
 IMAGEPS_InfoWindow* IMAGEPS_InfoWindow::instance = nullptr;
 
@@ -60,6 +61,43 @@ IMAGEPS_InfoWindow::IMAGEPS_InfoWindow(QWidget *parent)
 	initWidget();
 	connects();
 	addRecentProjectItem();
+
+	// 无人值守监听：主程序启动即开始轮询，不依赖"无人值守.exe"是否经由本程序打开，
+	// 避免按钮/进程信号任一环失效导致 json 落盘后无人处理（配置 Enabled=false 时不监听）
+	m_unattendedMonitor = new UnattendedMonitor(this);
+	connect(m_unattendedMonitor, &UnattendedMonitor::jobReady,
+		this, &IMAGEPS_InfoWindow::onUnattendedJobReady);
+	m_unattendedMonitor->start();
+}
+
+/**
+ * @brief 收到无人值守任务：新建工作窗口并自动创建工程、加载数据、执行全流程
+ */
+void IMAGEPS_InfoWindow::onUnattendedJobReady(const UnattendedJob& job)
+{
+	// 无人值守窗口不展示已弃用的地球背景欢迎页（会一闪而过，且加载大图拖慢创建）
+	IMAGEPS::setSkipWorldPage(true);
+	IMAGEPS* window = new IMAGEPS();
+	IMAGEPS::setSkipWorldPage(false);
+	window->setAttribute(Qt::WA_DeleteOnClose);
+
+	connect(window, &QObject::destroyed, [this, window]() {
+		m_openWindows.removeAll(window);
+	});
+	connect(window, &IMAGEPS::unattendedJobFinished,
+		m_unattendedMonitor, &UnattendedMonitor::onJobFinished);
+
+	m_openWindows.append(window);
+	window->showMaximized();
+	window->raise();
+	window->activateWindow();
+
+	// 关键：先让窗口完成首次绘制，再启动耗时的无人值守初始化（建工程/加载影像/模型配对）。
+	// 否则 GUI 线程一直被同步任务占用，窗口只会显示白屏，直到流程启动后才突然刷新。
+	QTimer::singleShot(0, window, [window, job]() {
+		// 失败时 runUnattendedJob 内部已记录日志并上报结束，这里无需重复处理
+		window->runUnattendedJob(job);
+	});
 }
 
 IMAGEPS_InfoWindow::~IMAGEPS_InfoWindow()
@@ -274,12 +312,12 @@ void IMAGEPS_InfoWindow::initWidget()
 		ui.MapExtentGeneration_btn, ui.ImageCoordinateProcessing_btn ,ui.HeightAnomalyDetection_btn, /*ui.GeoDataExtractorTool_btn ,*/
 		ui.Invalidvaluelookup_btn, ui.DEMMosaic_btn , ui.ImageResampling_btn, ui.imageEqualProject_btn ,
 		ui.RemoteSensingImageDecompression_btn, ui.ImageCropTool_btn,ui.NoDataAttribute_btn,  ui.ColorItoGray_btn,
-		ui.Convert8to16_btn, ui.ExportWKT_btn
+		ui.Convert8to16_btn, ui.ExportWKT_btn,  ui.unattended_btn
 	};
 
 	buttonGroup_model = {
 		ui.Satellitedataprocessing_btn,ui.CloudReplaceTools_btn,ui.RDModelRadarDataIn_btn,
-        ui.DSMImageProduction_btn, ui.QualityInspection_btn,ui.remotePermissionUpgradeHaspDog_btn , ui.useManual_btn, ui.ImageSuperResolution_btn, ui.Imageprocessing_btn
+        ui.DSMImageProduction_btn, ui.QualityInspection_btn,ui.remotePermissionUpgradeHaspDog_btn , ui.useManual_btn, ui.ImageSuperResolution_btn, ui.Imageprocessing_btn, ui.Mosaiclineprocessing_btn
 	};
 
 	// 定义图片路径列表（按按钮顺序匹配）
@@ -302,7 +340,8 @@ void IMAGEPS_InfoWindow::initWidget()
 		QString::fromLocal8Bit(":/resource/menu/工具/设置NoData属性.png"),
 		QString::fromLocal8Bit(":/resource/menu/ldyxdscl-icon.png"),
 		QString::fromLocal8Bit(":/resource/menu/工具/gctj2.png"),
-		QString::fromLocal8Bit(":/resource/menu/工具/ysxqsc.png")
+		QString::fromLocal8Bit(":/resource/menu/工具/ysxqsc.png"),
+		QString::fromLocal8Bit(":/resource/menu/yxzq-icon.png")
 	};
 
 	// 为每个按钮设置图标
@@ -320,7 +359,8 @@ void IMAGEPS_InfoWindow::initWidget()
 	QString::fromLocal8Bit(":/resource/menu/gjj2.png"),
     QString::fromLocal8Bit(":/resource/menu/子菜单/使用手册.png"),
     QString::fromLocal8Bit(":/resource/menu/数据预处理/影像赋投影.png"),
-    QString::fromLocal8Bit(":/resource/menu/数据预处理/影像云检测.png")
+    QString::fromLocal8Bit(":/resource/menu/数据预处理/影像云检测.png"),
+    QString::fromLocal8Bit(":/resource/menu/镶嵌线处理.png")
 	};
 
 	// 为每个按钮设置图标
@@ -332,6 +372,8 @@ void IMAGEPS_InfoWindow::initWidget()
 	ui.useManual_btn->setIconSize(QSize(48, 48));
 	ui.ImageSuperResolution_btnf->setVisible(false);
 	ui.ImageSuperResolution_btn->setVisible(false);
+	ui.Mosaiclineprocessing_btnf->setVisible(false);
+	ui.Mosaiclineprocessing_btn->setVisible(false);
 	//ui.FieldstoShpfile_btnf->setVisible(false);
 	//ui.FieldstoShpfile_btn->setVisible(false);
 
@@ -1117,6 +1159,12 @@ void IMAGEPS_InfoWindow::connects()
 			ui.RDModelRadarDataIn_btn,
 			ui.RDModelRadarDataIn_btnf
 		} },
+
+		//无人值守
+		{ u8"无人值守.exe", {
+			ui.unattended_btn,
+			ui.unattended_btnf
+		} }
 	};
 
 	// 移除空指针 
@@ -1345,15 +1393,34 @@ void IMAGEPS_InfoWindow::startToolProcess(const QString& toolName)
 	if (!PublicFunctions::validateDogLicense()) {
 		return;
 	}
-#ifdef Q_OS_LINUX 
-	// 构建完整的工具路径 
-	QString toolPath = IMAGEPS_InfoWindow::instance->appDirPath +
-		QString::fromLocal8Bit("/linux64/") + toolName;
+	launchTool(toolName);
+}
+
+// 解析工具路径：算子统一在 Software/ 下；无人值守.exe 随安装包放根目录（兼容旧部署放 Software/）
+QString IMAGEPS_InfoWindow::resolveToolPath(const QString& toolName) const
+{
+#ifdef Q_OS_LINUX
+	return QDir(appDirPath).filePath(QString::fromLocal8Bit("linux64/") + toolName);
 #else
-	// 构建完整的工具路径 
-	QString toolPath = IMAGEPS_InfoWindow::instance->appDirPath +
-		QString::fromLocal8Bit("/Software/") + toolName;
+	const QString inSoftware = QDir(appDirPath).filePath(QString::fromLocal8Bit("Software/") + toolName);
+	if (toolName != QString::fromLocal8Bit("无人值守.exe"))
+		return inSoftware;
+
+	const QString inRoot = QDir(appDirPath).filePath(toolName);
+	if (QFileInfo::exists(inRoot))
+		return inRoot;
+	return QFileInfo::exists(inSoftware) ? inSoftware : QString();
 #endif
+}
+
+// 启动外部工具
+void IMAGEPS_InfoWindow::launchTool(const QString& toolName)
+{
+	const QString toolPath = resolveToolPath(toolName);
+	if (toolPath.isEmpty()) {
+		qWarning() << "tool not found:" << toolName;
+		return;
+	}
 
 	QProcess* process = new QProcess(this);
 	process->start(toolPath);
@@ -1402,19 +1469,7 @@ void IMAGEPS_InfoWindow::connectActionToTool(const QString& toolName, QAction* a
 			if (!PublicFunctions::validateDogLicense()) {
 				return 0;
 			}
-			//QString fullToolPath = IMAGEPS_InfoWindow::instance->appDirPath +
-			//	QString::fromLocal8Bit("/Software/") + toolName;
-#ifdef Q_OS_LINUX 
-			// 构建完整的工具路径 
-			QString fullToolPath = IMAGEPS_InfoWindow::instance->appDirPath +
-				QString::fromLocal8Bit("/linux64/") + toolName;
-#else
-			// 构建完整的工具路径 
-			QString fullToolPath = IMAGEPS_InfoWindow::instance->appDirPath +
-				QString::fromLocal8Bit("/Software/") + toolName;
-#endif
-			QProcess* process = new QProcess(this);
-			process->start(fullToolPath);
+			launchTool(toolName);
 		});
 	}
 }
@@ -1432,19 +1487,7 @@ void IMAGEPS_InfoWindow::connectButtonToTool(const QString& toolName, QPushButto
 			if (!PublicFunctions::validateDogLicense()) {
 				return 0;
 			}
-			//QString fullToolPath = IMAGEPS_InfoWindow::instance->appDirPath +
-			//	QString::fromLocal8Bit("/Software/") + toolName;
-#ifdef Q_OS_LINUX 
-			// 构建完整的工具路径 
-			QString fullToolPath = IMAGEPS_InfoWindow::instance->appDirPath +
-				QString::fromLocal8Bit("/linux64/") + toolName;
-#else
-			// 构建完整的工具路径 
-			QString fullToolPath = IMAGEPS_InfoWindow::instance->appDirPath +
-				QString::fromLocal8Bit("/Software/") + toolName;
-#endif
-			QProcess* process = new QProcess(this);
-			process->start(fullToolPath);
+			launchTool(toolName);
 		});
 	}
 }

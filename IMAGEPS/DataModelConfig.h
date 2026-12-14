@@ -35,6 +35,14 @@ public:
 	void initWidget();
 	void loadFile(QStringList filenamelist);
 	QString BuildSatModelMakerCmdXML(QStringList filenamelist, const QString outdir);
+
+	// 无人值守：同步完成"模型配对预处理"（构建任务单 → 执行算子 → 解析结果 → 校验 → 生成MatchModel.xml）
+	bool buildMatchModelPairing(const QStringList& filenames,
+		QString* errMsg,
+		QStringList* unmatched = nullptr,
+		int timeoutMinutes = 120);
+	// 解析 SatModelMakerCmdout.xml 并填充模型列表（异步与同步流程共用同一套解析逻辑）
+	bool parseSatModelMakerCmdout(const QString& xmlPath);
 	
 
 	QTextEdit * logEdit;
